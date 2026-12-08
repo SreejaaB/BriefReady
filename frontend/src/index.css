@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy-50: #f2f5fa;
+  --color-navy-100: #e1e8f3;
+  --color-navy-200: #c4d2e7;
+  --color-navy-300: #98b0d4;
+  --color-navy-400: #6787ba;
+  --color-navy-500: #46679f;
+  --color-navy-600: #345085;
+  --color-navy-700: #2a416c;
+  --color-navy-800: #22355a;
+  --color-navy-900: #142142;
+  --color-navy-950: #0b132b;
+
+  /* Stage 4.3 design tokens */
+  --color-canvas: #f5f7fa;
+  --color-brand: #0d9488;
+  --color-brand-strong: #0f766e;
+  --color-emerald-accent: #10b981;
+
+  /* Inter when installed, otherwise the platform UI font (Segoe UI on Windows). No web font is downloaded. */
+  --font-sans: Inter, "Inter var", Manrope, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --shadow-card: 0 1px 2px rgb(11 19 43 / 0.04), 0 1px 3px rgb(11 19 43 / 0.06);
+  --shadow-raised: 0 4px 6px -2px rgb(11 19 43 / 0.05), 0 12px 24px -6px rgb(11 19 43 / 0.12);
+
+  --animate-fade-in: fade-in 0.25s ease-out both;
+  --animate-pop: pop 0.3s ease-out;
+
+  @keyframes fade-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes pop {
+    0% { transform: scale(1); }
+    40% { transform: scale(1.18); }
+    100% { transform: scale(1); }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  body {
+    background: var(--color-canvas);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* ---- Print ---- */
+#brief-print {
+  display: none;
+}
+@media print {
+  @page {
+    margin: 16mm;
+  }
+  body {
+    background: white;
+  }
+  /* "Print or save as PDF" on the brief prints only the brief. */
+  html[data-print="brief"] #root {
+    display: none;
+  }
+  html[data-print="brief"] #brief-print {
+    display: block;
+    color: #0d1830;
+    font-size: 11pt;
+    line-height: 1.5;
+  }
+  #brief-print h1 {
+    font-size: 20pt;
+    font-weight: 600;
+    margin: 2pt 0 4pt;
+  }
+  #brief-print .bp-kicker {
+    color: #0f766e;
+    font-size: 9pt;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  #brief-print .bp-meta {
+    color: #475569;
+    font-size: 9pt;
+  }
+  #brief-print .bp-note {
+    border-left: 3pt solid #0f766e;
+    margin: 10pt 0 14pt;
+    padding: 4pt 8pt;
+    background: #f0fdfa;
+    font-size: 9.5pt;
+  }
+  #brief-print .bp-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 2pt solid #0d9488;
+    padding-bottom: 6pt;
+    margin-bottom: 10pt;
+    font-size: 10pt;
+    font-weight: 600;
+    color: #0b132b;
+  }
+  #brief-print .bp-tbc {
+    color: #92400e;
+  }
+  #brief-print section {
+    break-inside: avoid;
+    border-top: 1px solid #e2e8f0;
+    padding: 8pt 0;
+  }
+  #brief-print h2 {
+    color: #172645;
+    font-size: 12pt;
+    font-weight: 600;
+    margin-bottom: 2pt;
+  }
+  #brief-print section p {
+    white-space: pre-wrap;
+  }
+}
+
+@keyframes loading-bar {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

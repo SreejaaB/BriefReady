@@ -1,0 +1,6 @@
+GEMINI_API_KEY: set
+GEMINI_MODEL:   gemini-3.8-flash
+Timeout:        60s
+
+[1/2] Checking model availability…
+FAILED (invalid_api_key): The server's Gemini API key was rejected. Check GEMINI_API_KEY in backend/.env.

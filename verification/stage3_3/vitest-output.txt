@@ -1,0 +1,9 @@
+
+ RUN  v5.1.2 /home/user/briefready/frontend
+
+
+ Test Files  5 passed (5)
+      Tests  26 passed (26)
+   Start at  16:29:12
+   Duration  295ms (tests 31%, transform 30%, import 26%, worker 12%)
+

@@ -1,0 +1,15 @@
+MODE: SIMULATED. AI outputs are hand-written examples with typical mistakes. This checks the server's
+validation rules only; it does not measure Gemini or Groq accuracy. Use --live for that.
+
+[vague-clothing] very vague: 23/23 checks passed
+[vague-app] very vague: 16/16 checks passed
+[detailed-dental] detailed: 22/22 checks passed
+[contradictory-bakery] contradictory: 12/12 checks passed
+[non-website-logo] non-website: 14/14 checks passed
+[excluded-furniture] explicitly excluded functionality: 17/17 checks passed
+[ambiguous-yoga] ambiguous budget and deadline: 13/13 checks passed
+[prompt-injection] prompt injection: 11/11 checks passed
+[unsupported-restaurant] unsupported evidence and misleading interpretation: 14/14 checks passed
+[mostly-detailed-landscaping] detailed with a subjective wish: 14/14 checks passed
+
+SIMULATED total: 156/156 checks passed across 10 cases (0 cases could not be analysed). Saved to /tmp/pkg4/BriefReady/verification/stage4/eval_results_SIMULATED.json.
