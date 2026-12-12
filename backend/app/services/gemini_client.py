@@ -120,12 +120,14 @@ class GeminiService:
     name = "gemini"
     label = "Google Gemini"
 
-    def __init__(self, api_key, model, timeout_seconds=30, client=None, thinking_level="minimal", max_output_tokens=8192):
+    def __init__(self, api_key, model, timeout_seconds=30, client=None, thinking_level="minimal", max_output_tokens=8192,
+                 seed=None):
         self.api_key = api_key or ""
         self.model = normalise_model_name(model)
         self.timeout_seconds = timeout_seconds
         self.thinking_level = (thinking_level or "").strip().lower()
         self.max_output_tokens = max_output_tokens
+        self.seed = seed  # best-effort repeatability; temperature is left at the Gemini 3 default
         self._client = client
         self._verified_model = None
         self._lock = threading.Lock()
@@ -194,6 +196,8 @@ class GeminiService:
                 f"GEMINI_THINKING_LEVEL must be one of: {', '.join(sorted(THINKING_LEVELS - {''}))}."
             )
         kwargs = {"max_output_tokens": max_output_tokens or self.max_output_tokens}
+        if self.seed is not None:
+            kwargs["seed"] = int(self.seed)
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
         if json_schema is not None:

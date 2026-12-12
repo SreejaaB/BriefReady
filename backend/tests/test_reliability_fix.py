@@ -138,7 +138,7 @@ def test_branding_subjective_wish_is_recovered_as_unclear():
 
 
 @pytest.mark.parametrize("request_text, expected_title, status", [
-    ("We need a website for our gym. I can spend up to $800 on this.", "Budget of $800", "confirmed"),
+    ("We need a website for our gym. I can spend up to $800 on this.", "Budget up to $800", "confirmed"),  # Round 3: the title keeps "up to"
     ("We need a website for our gym. Our budget is 25k rupees.", "Budget of 25k rupees", "confirmed"),
     ("We need a website for our gym. Please don't include a shopping cart.", "Not required: shopping cart", "confirmed"),
     ("We need a website for our gym. A members area is not required.", "Not required: members area", "confirmed"),

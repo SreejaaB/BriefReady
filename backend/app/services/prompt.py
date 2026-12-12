@@ -26,13 +26,13 @@ RULES
 2. status:
    - "confirmed" = stated explicitly AND specific enough to build, price or schedule without asking. The basic project goal (e.g. "a website for my clothing business") is confirmed.
    - "unclear" = mentioned but vague, subjective or relative. Quality wishes ("attractive", "modern", "professional", "user-friendly"), relative budgets ("affordable", "cheap", "limited") and vague timing ("ASAP", "soon", "quickly") are ALWAYS unclear, even when stated firmly.
-   - "missing" = something THIS kind of project needs that the request does not mention (for a website: features, pages, content responsibility, budget, timeline, completion criteria). Never list as missing something the client excluded or a feature they never hinted at.
+   - "missing" = something THIS kind of project needs that the request does not mention (for a website: features, pages, content responsibility, budget, timeline, completion criteria). Never list as missing something the client excluded or a feature they never hinted at. Max one missing item per category, titled with its name ("Budget", "Timeline").
    - Explicit exclusions ("no online payments", "we don't need a blog") are confirmed items titled "Not required: <thing>", with the exclusion phrase as evidence.
 3. evidence: for confirmed and unclear items, 1-2 short phrases (max 12 words each) copied EXACTLY from the request: same words, spelling, case and punctuation, no paraphrase, no ellipses, no added quote marks. The quote must itself say what the item claims. Missing items: [].
-4. category: choose the category whose meaning fits; never put an item in a category just to fill it.
+4. category: choose the category whose meaning fits; never put an item in a category just to fill it. "pages" = page names, counts, sections; showing info (menu, hours) is a feature. Keep amounts and dates as written ("₹60,000", "up to").
 {_CATEGORY_LINES}
 5. One item per requirement: no duplicates, and do not split one statement into several items.
-6. conflicts: statements that contradict each other. Two exact quotes each, plus one neutral question that resolves it. Do not also list a conflicting point as confirmed.
+6. conflicts: statements that contradict each other. Two exact quotes each, plus one neutral question that resolves it. Do not also list them as requirements. E.g. page count below the pages requested; "X only" payment vs another method; two deadlines. Not: preferences, alternatives, milestones.
 7. questions: one per unclear item, missing item and conflict (merge overlaps; no generic or repeated questions). Make each question specific to the request. impact: one sentence on what the answer changes (scope, cost, timeline or implementation). relatedIds: ids of the items it resolves.
 8. checklist: concrete tasks from confirmed requirements only; requirementIds = ids of those confirmed items.
 

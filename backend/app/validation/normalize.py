@@ -22,7 +22,7 @@ The output shape matches frontend/src/data/mockAnalysis.js.
 
 import re
 
-from . import coverage, quality
+from . import contradictions, coverage, money, quality, recovery
 from .categories import (
     BRIEF_FIELDS,
     COMPLETENESS_CATEGORIES,
@@ -41,6 +41,7 @@ MAX_REQUIREMENTS, MAX_CONFLICTS, MAX_QUESTIONS, MAX_CHECKLIST = 24, 6, 12, 16
 UNVERIFIED_REASON = "Marked as confirmed by the AI, but its supporting quote could not be found in the request. Check with the client."
 UNSUPPORTED_REASON = "Marked as confirmed by the AI, but the quoted text does not clearly say this. Check with the client."
 MIXED_REASON = "“{term}” is a subjective preference; the concrete parts of this statement are confirmed, but this word needs examples before it can be built."
+RULE_REVIEW = "Flagged by BriefReady's contradiction rules: these statements may conflict. Check with the client."
 CONFLICT_REASON = "Contradicted by another statement in the request (see Conflicts), so it is not part of the confirmed scope."
 EXCLUDED_PREFIX = re.compile(r"^\s*(not required|not needed|out of scope|excluded|no)\b\s*[:\-–]?\s*", re.I)
 
@@ -61,27 +62,43 @@ GAP_DETAIL = {
 COVERED_BY = {
     "goal": re.compile(r"\b(website|web ?site|web ?page|app|application|logo|brand|branding|system|platform|portal|"
                        r"store|shop|software|tool|video|campaign)\b", re.I),
-    "budget": coverage.AMOUNT,
+    "budget": money.BUDGET_PATTERN,
     "timeline": coverage.DATE,
     "technical": re.compile(r"\b(domain|hosting|hosted|server)\b", re.I),
     "content": coverage.RESPONSIBILITY,
     "acceptance": coverage.ACCEPTANCE,
     "design": re.compile(r"\b(colou?rs?|palette|fonts?|typeface|typography|logo|brand guidelines?|" +
                          "|".join(sorted(quality.COLOUR_NAMES)) + r")\b", re.I),
-    "pages": re.compile(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)[- ]pages?\b|\bsingle[- ]page\b", re.I),
+    # A page count above one: "one-page" or "single page" says what kind of site it is, not which sections it has.
+    "pages": re.compile(r"\b([2-9]|[1-9]\d|two|three|four|five|six|seven|eight|nine|ten)[- ]pages?\b", re.I),
     "payment": re.compile(r"\b(cash|card|upi|online payment|pay online|payment gateway|bank transfer)\b", re.I),
 }
 # Title words that only name the category: a missing "Budget" is answered by any confirmed budget item.
 _CATEGORY_NAMES = {
     "budget": {"budget", "cost", "price", "pricing", "amount", "range", "total", "project"},
     "timeline": {"timeline", "deadline", "date", "launch", "schedule", "delivery", "time", "target", "project", "go", "live"},
+    "goal": {"goal", "goals", "purpose", "objective", "objectives", "aim", "aims"},
+    "features": {"core", "features", "feature", "functionality", "functionalities", "functions", "function"},
+    "pages": {"pages", "page", "structure", "sitemap", "sections", "section", "navigation", "list"},
+    "design": {"design", "style", "styling", "look", "feel", "visual", "visuals", "guidelines", "direction"},
+    "content": {"content", "responsibility", "supply", "provision", "provider", "providers", "materials", "assets",
+                "ownership", "provided", "supplied"},
+    "payment": {"payment", "payments", "method", "methods", "options"},
+    "technical": {"domain", "hosting", "setup", "host", "technical"},
+    "acceptance": {"completion", "criteria", "acceptance", "sign", "off", "signoff", "approval", "process"},
 }
+# Words that add nothing to a category name ("Website design requirements", "Content details").
+_FILLER = {"specific", "details", "detail", "information", "info", "requirements", "requirement", "preferences",
+           "preference", "project", "website", "site", "app", "overall", "general", "basic", "key", "main",
+           "defined", "clear", "missing", "needed", "required", "unspecified", "unknown", "and"}
 
 
 def _restates_category(title, category):
+    """True when a title only names its category ("Design and style", "Content supply", "Budget")."""
     names = _CATEGORY_NAMES.get(category)
     tokens = [w for w in quality.words(title) if w not in quality.STOPWORDS]
-    return bool(names and tokens and all(w in names for w in tokens))
+    return bool(names and tokens and all(w in names or w in _FILLER for w in tokens)
+                and any(w in names for w in tokens))
 
 
 # Category order used to sort questions within a priority: scope, cost and time first.
@@ -141,6 +158,59 @@ def _category(item):
         text = " ".join(str(item.get(k, "")) for k in ("title", "detail"))
         if _LAYOUT_WORDS.search(text) and not _HOSTING_WORDS.search(text):
             category = "design"
+    return category
+
+
+_PAGE_CUE = re.compile(r"\b(pages?|sections?|sitemap|site map|navigation|tabs)\b", re.I)
+# Phrases that only say what kind of website it is ("a landing page", "a one-page site", "a single web page").
+_PROJECT_TYPE_PAGE = re.compile(r"\b(?:landing|one|single|1|web)[- ]?pager?\b(?!\s+(?:for each|for every|per|each)\b)", re.I)
+
+
+def _design_noun(title):
+    """The title is about the design options themselves ("Three logo options"), not a wider package."""
+    return any(coverage._QUANTITY_NOUNS.get(w) == "design" for w in quality.words(title))
+
+
+def _design_quantity(text):
+    """A count of design deliverables: "three options", "2 logo concepts", "four variations"."""
+    return any(coverage._QUANTITY_NOUNS[m.group("noun").lower()] == "design" for m in coverage.QUANTITY.finditer(text))
+
+
+def _stable_category(category, title, evidence, excluded, kind):
+    """The same statement lands in the same category on every run.
+
+    - An exclusion ("Not required: blog") is filed by what is excluded: payment, hosting, or features.
+    - On a website, "pages" is kept for statements about pages or sections (a page count, a list of
+      page names, the word page or section in the quote); displaying information ("see our menu",
+      "list class timings") is a feature. A feature quoted from a page count or list becomes pages.
+    """
+    if excluded:
+        if quality.PAYMENT_TOPIC.search(title):
+            return "payment"
+        if _HOSTING_WORDS.search(title):
+            return "technical"
+        return "features" if kind != "other" else "other"
+    if not evidence:
+        return category
+    joined = " ".join(evidence)
+    if kind == "other" and category in ("features", "other") and _design_quantity(joined) and _design_noun(title):
+        # "I need three options to choose from" on a logo, titled by those options: the number of design
+        # options is a design deliverable, the same category the rule-based check files it under, whichever provider answered.
+        return "design"
+    if kind != "website" or category not in ("features", "pages"):
+        return category
+    page_names = len(quality.PAGE_NAMES & set(quality.words(joined)))
+    if category == "pages" and not (_PAGE_CUE.search(joined) or page_names >= 2):
+        return "features"
+    if category == "pages" and _PROJECT_TYPE_PAGE.search(joined):
+        # "Landing page for my yoga classes" names the kind of project, not its structure: without sections,
+        # several page names, a page count above one or a named page, it is the goal, and the page
+        # structure stays an open question.
+        rest = _PROJECT_TYPE_PAGE.sub(" ", joined)
+        if not (_PAGE_CUE.search(rest) or len(quality.PAGE_NAMES & set(quality.words(rest))) >= 2):
+            return "goal"
+    if category == "features" and (contradictions.PAGE_COUNT.search(joined) or (page_names >= 3 and "," in joined)):
+        return "pages"
     return category
 
 
@@ -290,7 +360,31 @@ def normalise_analysis(raw, request):
                 "question": _text(item.get("question"), LIMITS["question"], "Which of these statements is correct?"),
             }
         )
+    # Rule-based contradictions (page counts, payment methods, deadlines) found in the client's own words,
+    # so they do not depend on the AI noticing them. An AI conflict about the same statements is kept as is.
+    stats["ruleConflicts"] = stats["ruleReviews"] = 0
+    rule_reviews = []
+    # Only on top of a real AI answer: an empty or unusable answer stays an error (never filled in here).
+    ai_items = [i for i in _list(raw.get("requirements")) if isinstance(i, dict) and i.get("status") in REQUIREMENT_STATUSES
+                and _text(i.get("title"), LIMITS["title"])]
+    findings = contradictions.detect(request, quality.exclusion_spans(request), injected_spans) \
+        if (ai_items or conflicts) else []
+    for finding in findings:
+        finding_spans = [_spans(request, [q]) for q in finding["evidence"]]
+        same = any(c["category"] == finding["category"] and any(_overlaps(fs, _spans(request, c["evidence"]))
+                                                                 for fs in finding_spans)
+                   or all(_overlaps(fs, _spans(request, c["evidence"])) for fs in finding_spans) for c in conflicts)
+        if same:
+            continue
+        if finding["kind"] == "conflict" and len(conflicts) < MAX_CONFLICTS:
+            conflicts.append({"id": f"x{len(conflicts) + 1}", "category": finding["category"], "title": finding["title"],
+                              "explanation": finding["explanation"], "evidence": finding["evidence"],
+                              "question": finding["question"]})
+            stats["ruleConflicts"] += 1
+        elif finding["kind"] == "review":
+            rule_reviews.append(finding)
     conflict_spans = [_spans(request, c["evidence"]) for c in conflicts]
+    kind = quality.project_kind(quality.without_exclusions(request))
     injected = injected_spans
     stats["injectionDetected"] = bool(injected)
     stats["injectionIgnored"] = 0
@@ -322,6 +416,7 @@ def normalise_analysis(raw, request):
             return
         detail = _text(item.get("detail"), LIMITS["detail"], title)
         excluded = status == "confirmed" and EXCLUDED_PREFIX.match(title) and evidence
+        category = _stable_category(category, title, evidence, excluded, kind)
         if not excluded and quality.assumed_functionality(request, title + " " + _text(item.get("detail"), 200)):
             # e.g. "Online store with payments" when the client never mentioned selling or paying.
             stats["assumptionsRemoved"] += 1
@@ -341,6 +436,10 @@ def normalise_analysis(raw, request):
             elif any(_mostly_inside(_spans(request, evidence), spans) for spans in conflict_spans):
                 status, reason = "unclear", CONFLICT_REASON
                 stats["conflictDowngraded"] += 1
+            elif category == "budget" and recovery.amount_doubt(request, evidence):
+                # "If you add a shop, the budget is ₹80,000", "our old site cost ₹30,000": not a confirmed budget.
+                status, reason = "unclear", recovery.amount_doubt(request, evidence)
+                stats["budgetDoubted"] = stats.get("budgetDoubted", 0) + 1
         elif status == "unclear" and evidence and not quality.supports(title, evidence, detail, category):
             review = "The quote may not refer to this point. Check the interpretation."
         elif status == "missing":
@@ -390,6 +489,67 @@ def normalise_analysis(raw, request):
         if r.get("coverage"):
             r["review"] = r["review"] or coverage.ADDED_REVIEW
             stats["coverageAdded"] += 1
+
+    # Recovery: a budget or deadline the request states explicitly is confirmed from the client's own words
+    # when the AI left it unclear (or titled it so that it failed the evidence check).
+    stats["recovered"] = 0
+    blocked = injected + [s for spans in conflict_spans for s in spans] + quality.exclusion_spans(request)
+    for cat, finder in recovery.FINDERS.items():
+        if not real_answer or any(c["status"] == "confirmed" and c["category"] == cat and not c.get("excluded")
+                                  for c in candidates):
+            continue
+        found = finder(request, blocked)
+        if not found:
+            continue
+        quote, new_title = found
+        quote_spans = _spans(request, [quote])
+        if cat == "goal" and any(c["evidence"] and _overlaps(_spans(request, c["evidence"]), quote_spans)
+                                 for c in candidates):
+            continue  # the AI used this statement for another item: its reading stands
+        same = [c for c in candidates if c["status"] == "unclear" and c["evidence"] and not c.get("derived_term")
+                and (c["category"] == cat or c["category"] == "other")
+                and _overlaps(_spans(request, c["evidence"]), quote_spans)]
+        if same:
+            keep = same[0]
+            ok_title = quality.supports(keep["title"], [quote], keep["detail"], cat) and \
+                not quality.contradicts_specifics(keep["title"], [quote])
+            keep.update({"status": "confirmed", "category": cat, "evidence": [quote], "reason": "",
+                         "title": keep["title"] if ok_title else new_title, "review": recovery.RECOVERED_REVIEW,
+                         "detail": keep["detail"] if ok_title else quote})
+            for extra in same[1:]:
+                candidates.remove(extra)
+                stats["duplicatesRemoved"] += 1
+                if extra["model_id"]:
+                    id_map.setdefault(extra["model_id"], keep)
+        else:
+            candidates.append({"model_id": "", "status": "confirmed", "category": cat, "title": new_title,
+                               "detail": quote, "reason": "", "evidence": [quote], "review": recovery.RECOVERED_REVIEW,
+                               "preference": False, "excluded": False, "coverage": cat})
+        stats["recovered"] += 1
+
+    # Possible contradictions the rules could not settle: shown as unclear items for the person to check.
+    for finding in rule_reviews:
+        candidates.append({"model_id": "", "status": "unclear", "category": finding["category"], "title": finding["title"],
+                           "detail": finding["explanation"],
+                           "reason": f"Possible contradiction: {finding['explanation']} Check with the client.",
+                           "evidence": finding["evidence"], "review": RULE_REVIEW, "preference": False,
+                           "excluded": False, "rule_review": True})
+        stats["ruleReviews"] += 1
+
+    # An unclear item that only restates one side of a conflict is the conflict itself: the conflict keeps
+    # both quotes and asks the question, so the item is merged into it (same result on every run).
+    stats["conflictMerged"] = 0
+    for r in list(candidates):
+        if r["status"] != "unclear" or not r["evidence"] or r.get("rule_review"):
+            continue
+        r_spans = _spans(request, r["evidence"])
+        target = next((c for c, spans in zip(conflicts, conflict_spans)
+                       if all(_mostly_inside([s], spans, 0.6) for s in r_spans)), None)
+        if target is not None:
+            candidates.remove(r)
+            stats["conflictMerged"] += 1
+            if r["model_id"]:
+                id_map.setdefault(r["model_id"], target["id"])
 
     # Statements of preference inside a mandatory item's quote ("..., ideally on recycled paper")
     # become their own optional items, so the brief keeps musts and preferences apart.
@@ -459,7 +619,9 @@ def normalise_analysis(raw, request):
     # statement filed elsewhere ("Covered by"), excluded by the client, or listed as a missing item, so the
     # score, the Missing list and the questions always agree.
     covered_by = {}
-    present = {r["category"] for r in seen} | {c["category"] for c in conflicts}
+    # An exclusion says what is NOT built, so it does not answer its category (excluded topics that are not
+    # relevant at all are marked not_applicable below).
+    present = {r["category"] for r in seen if not r.get("excluded")} | {c["category"] for c in conflicts}
     for cid, label in COMPLETENESS_CATEGORIES:
         if cid in present or cid not in relevant or not real_answer:
             continue
@@ -526,7 +688,7 @@ def normalise_analysis(raw, request):
                                  "note": ("Excluded by the client: " + ", ".join(EXCLUDED_PREFIX.sub("", r["title"]) or r["title"]
                                                                    for r in confirmed[:3]) + ".")[: LIMITS["note"]]})
             continue
-        confirmed = [r for r in confirmed if r["id"] not in excluded_ids] or confirmed
+        confirmed = [r for r in confirmed if r["id"] not in excluded_ids]
         if cid in covered_by and not (confirmed or unclear or missing or conflicting):
             completeness.append({"id": cid, "label": label, "status": "covered",
                                  "note": f"Covered by: {_join_titles(covered_by[cid])}."[: LIMITS["note"]]})

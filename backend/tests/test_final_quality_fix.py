@@ -234,7 +234,10 @@ def test_confirmed_payment_item_survives_a_conflict_in_the_same_category():
                                ("confirmed", "payment", "Cash on pickup", ["cash on pickup only"]),
                                conflicts=[conflict]), BAKERY)
     assert item(r, "UPI at the counter")["status"] == "confirmed"
-    assert item(r, "Cash on pickup")["status"] == "unclear"  # this one IS the contradiction
+    # This one IS the contradiction. Round 3: instead of a separate unclear item it is merged into the
+    # conflict, which keeps both quotes and the question, so it is out of the confirmed scope on every run.
+    assert not any(x["title"] == "Cash on pickup" for x in r["requirements"])
+    assert r["validation"]["conflictMerged"] == 1
     payment = {f["id"]: f["value"] for f in r["brief"]}["payment"]
     assert "UPI at the counter" in payment and "conflicting information" in payment
     assert comp(r)["payment"] == "conflict"

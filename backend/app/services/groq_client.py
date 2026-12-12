@@ -99,12 +99,14 @@ class GroqService:
     name = "groq"
     label = "Groq"
 
-    def __init__(self, api_key, model, timeout_seconds=20, client=None, reasoning_effort="low", max_output_tokens=8192):
+    def __init__(self, api_key, model, timeout_seconds=20, client=None, reasoning_effort="low", max_output_tokens=8192,
+                 seed=None):
         self.api_key = api_key or ""
         self.model = (model or "").strip()
         self.timeout_seconds = timeout_seconds
         self.reasoning_effort = (reasoning_effort or "").strip().lower()
         self.max_output_tokens = max_output_tokens
+        self.seed = seed  # best-effort repeatability (Groq documents seed as best effort)
         self._client = client
         self.last_usage = {}
 
@@ -138,6 +140,8 @@ class GroqService:
             "max_completion_tokens": self.max_output_tokens,
             "temperature": 0.2,
         }
+        if self.seed is not None:
+            kwargs["seed"] = int(self.seed)
         if self.reasoning_effort and self.reasoning_effort != "default":
             kwargs["reasoning_effort"] = self.reasoning_effort
         if self.model.startswith("openai/gpt-oss"):

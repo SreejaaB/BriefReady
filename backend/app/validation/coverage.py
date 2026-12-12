@@ -12,12 +12,12 @@ word for word and carries a review note saying BriefReady added it.
 
 import re
 
-from . import quality
+from . import money, quality, recovery
 
 ADDED_REVIEW = "Added by BriefReady: the AI did not list this statement. Check the wording."
 MAX_ADDED = 8
 
-_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
+_SENTENCE = quality.SENTENCE
 # Parts of a sentence that can hold separate statements (commas are kept: they often join a list).
 _PART_SPLIT = re.compile(r"\s*(?:;|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bhowever\b)\s*", re.I)
 
@@ -232,11 +232,14 @@ def find_uncovered(request, candidates, conflicts, skip_spans):
                 else "features" if kind != "other" else "other", f"Not required: {phrase}",
                 f"The client said this is not needed: {phrase}.", {"excluded": True})
         # Budget amounts ("Budget of ₹15,000", "I can spend 20k").
-        m = AMOUNT.search(text) or (BUDGET_WORD.search(text) and BARE_AMOUNT.search(text))
-        if m and not has("budget") and (BUDGET_WORD.search(text) or AMOUNT.search(text)):
-            if not DATE.search(m.group(0)):
-                add("budget", (s0 + m.start(), s0 + m.end()), part, "confirmed", "budget",
-                    f"Budget of {m.group(0).strip()}", statement)
+        # Amounts are read by money.py: "₹60,000", "60k", "1.5 lakh rupees", "between 40k and 60k";
+        # dates, page counts and quantities are not amounts.
+        amounts = [a for a in money.budget_amounts(text) if BUDGET_WORD.search(text) or a.currency]
+        if amounts and not has("budget"):
+            a = amounts[0]
+            doubt = recovery.amount_doubt(request, [text])
+            add("budget", (s0 + a.start, s0 + a.end), part, "unclear" if doubt else "confirmed", "budget",
+                money.budget_title(a), statement, {"reason": doubt} if doubt else None)
         elif BUDGET_WORD.search(text) and not has("budget") and re.search(r"\bbudget\b", text, re.I):
             m2 = re.search(r"\bbudget\b", text, re.I)
             add("budget", (s0 + m2.start(), s0 + m2.end()), part, "confirmed", "budget",

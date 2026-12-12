@@ -8,7 +8,11 @@ a review note for the human instead of silently changing the item.
 
 import re
 
-_WORD = re.compile(r"[a-z0-9₹$€£]+")
+from . import money
+
+# Numbers keep their digit grouping ("₹60,000" -> "₹", "60000"; "1,50,000" -> "150000"), so an
+# amount is one token and the currency symbol is its own token.
+_WORD = re.compile(r"\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|[a-z0-9]+|[₹$€£]")
 
 STOPWORDS = set(
     """a an the and or but of for to in on at by with from as is are be been being it its this that these those
@@ -140,8 +144,15 @@ PAGE_NAMES = {"home", "homepage", "about", "services", "service", "contact", "ga
               "news", "location", "locations", "projects", "courses", "classes", "schedule", "booking", "store"}
 
 
+# One sentence: a full stop inside a decimal ("1.5 lakh") or after a common abbreviation ("Rs. 45,000",
+# "approx. 3 weeks", "Dr. Rao") does not end it.
+_ABBREVIATIONS = ("rs", "dr", "mr", "mrs", "ms", "approx", "vs", "e.g", "i.e")
+SENTENCE = re.compile(r"(?:[^.!?\n]|(?<=\d)\.(?=\d)|" + "|".join(r"(?<=\b" + re.escape(a) + r")\." for a in _ABBREVIATIONS)
+                      + r")+[.!?]?", re.I)
+
+
 def words(text):
-    return _WORD.findall((text or "").lower())
+    return [w.replace(",", "") if w[0].isdigit() else w for w in _WORD.findall((text or "").lower())]
 
 
 NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
@@ -175,9 +186,14 @@ GENERIC_TITLE_WORDS = {
     "criteria", "criterion", "completion", "acceptance", "conditions", "condition", "definition", "done", "sign",
     "off", "signoff", "standards", "requirements", "information", "info", "setup", "stated", "given", "provided",
     "colour", "colours", "color", "colors", "scheme", "typography", "fonts", "font", "branding", "brand",
+    "goal", "goals", "purpose", "objective", "objectives", "aim",
 }
 # What a quote must contain to back a generic title in each category.
 CATEGORY_EVIDENCE = {
+    # A generic goal title ("Project goal") is backed by a quote that names what is built or for whom.
+    "goal": re.compile(r"\b(website|web ?site|web ?page|landing page|app|application|logo|brand|branding|system|"
+                       r"platform|portal|store|shop|software|tool|we are|i am|i run|we run|my business|our business|"
+                       r"my company|our company)\b", re.I),
     "design": CONCRETE_DESIGN,
     "acceptance": re.compile(r"\b(complete[ds]?|completion|done|finished|accept(ed|ance)?|approv(e|ed|al)|sign[- ]?off|"
                              r"tested|test(ing|s)?|works?|working|hand-?over|live|launched)\b", re.I),
@@ -197,8 +213,9 @@ def is_generic_title(title):
 
 
 def _numbers(text):
+    """Plain numbers (quantities, days...); amounts of money are compared separately (see money.py)."""
     out = set()
-    for w in words(text.replace("-", " ")):
+    for w in words(money.without_money(text).replace("-", " ")):
         w = NUMBER_WORDS.get(w, w)
         if w.isdigit():
             out.add(w)
@@ -239,6 +256,8 @@ def contradicts_specifics(text, quotes):
     "Client provides photos and logo" from "I will provide photographs and text" (no logo).
     """
     joined = " ".join(quotes)
+    if money.money_mismatch(text, quotes):
+        return True  # "Budget of ₹50,000" from "Our budget is ₹60,000", or $ for ₹
     for extract in (_numbers, lambda t: COLOUR_NAMES & set(words(t))):
         claimed, quoted = extract(text), extract(joined)
         if claimed and quoted and not (claimed & quoted):
@@ -385,6 +404,8 @@ def vague_reason(category, title, quotes):
     if category == "budget" and not _HAS_NUMBER.search(text):
         term = _contains_term(text, VAGUE_BUDGET) or "no amount"
         return f"A budget is mentioned (“{term}”) but no amount or range is given."
+    if category == "budget" and not money.budget_amounts(text):
+        return "A number is given, but it is not clearly an amount of money (no currency, unit or budget amount)."
     if category == "timeline" and not (_HAS_NUMBER.search(text) or _DATE_WORDS.search(text)):
         term = _contains_term(text, VAGUE_TIME) or "no date"
         return f"Timing is mentioned (“{term}”) but no date or duration is given."

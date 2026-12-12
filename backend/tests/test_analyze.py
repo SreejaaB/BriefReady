@@ -122,9 +122,14 @@ def test_conflict_needs_two_verified_quotes(make_client):
     out["conflicts"][0]["evidence"] = ["cash on pickup only", "cryptocurrency payments"]
     client, _ = make_client(output=out)
     body = post(client, SAMPLE_REQUEST).get_json()
-    assert [c["title"] for c in body["conflicts"]] == ["Number of pages"]
+    # Round 3: the AI's payment conflict (one fabricated quote) is still dropped, but the request really does
+    # contradict itself on payment ("cash on pickup only" vs "pay online by card"), so the rule-based check
+    # reports that conflict from the client's own words.
+    assert [c["title"] for c in body["conflicts"]] == ["Number of pages", "Payment methods contradict each other"]
     assert body["conflicts"][0]["id"] == "x1"
     assert body["validation"]["conflictsDropped"] == 1
+    assert body["validation"]["ruleConflicts"] == 1
+    assert all(q in SAMPLE_REQUEST for c in body["conflicts"] for q in c["evidence"])
 
 
 # Brief, completeness, questions and checklist consistency: see test_consistency.py

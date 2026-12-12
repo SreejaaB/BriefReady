@@ -22,6 +22,20 @@ def _bool(name, default):
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _seed(name, default):
+    """An integer seed, or None when set to off/none/empty-string-like values."""
+    value = os.getenv(name)
+    if value is None:
+        return default
+    value = value.strip().lower()
+    if value in ("", "off", "none", "false", "0"):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
 def _int(name, default):
     try:
         return int(os.getenv(name, str(default)))
@@ -67,6 +81,12 @@ class Config:
     # gpt-oss reasoning effort: low, medium or high. Low is fastest.
     GROQ_REASONING_EFFORT = os.getenv("GROQ_REASONING_EFFORT", "low").strip().lower()
     GROQ_MAX_OUTPUT_TOKENS = _int("GROQ_MAX_OUTPUT_TOKENS", 8192)
+    # Fixed sampling seed sent to both providers (best effort: Google and Groq document that a seed makes
+    # repeated answers more alike but does not guarantee identical output). Set AI_SEED=off to disable.
+    # Gemini's temperature is deliberately NOT set: Google's Gemini 3 developer guide recommends keeping
+    # the default (1.0) and warns that lower values can cause looping or degraded output. Consistency
+    # comes mainly from the shared prompt and schema and the deterministic validation in app/validation.
+    AI_SEED = _seed("AI_SEED", 1214)
     # Set to false to turn the automatic Gemini -> Groq switch off.
     AI_FAILOVER_ENABLED = _bool("AI_FAILOVER_ENABLED", True)
 

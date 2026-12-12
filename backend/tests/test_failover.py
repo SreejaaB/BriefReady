@@ -173,7 +173,8 @@ def test_fabricated_evidence_from_groq_is_rejected(make_failover_client):
     by_title = {r["title"]: r for r in body["requirements"]}
     assert by_title["Online ordering"]["status"] == "unclear"  # downgraded: no verified quote
     assert by_title["Online ordering"]["evidence"] == []
-    assert [c["title"] for c in body["conflicts"]] == ["Number of pages"]
+    # Round 3: the fabricated payment conflict is dropped; the rule-based check reports the real one.
+    assert [c["title"] for c in body["conflicts"]] == ["Number of pages", "Payment methods contradict each other"]
     for item in body["requirements"] + body["conflicts"]:
         for quote in item["evidence"]:
             assert quote in SAMPLE_REQUEST

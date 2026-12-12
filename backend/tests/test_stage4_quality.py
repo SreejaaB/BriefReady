@@ -157,10 +157,13 @@ def test_confirmed_item_inside_a_conflict_leaves_confirmed_scope():
         "questions": [], "checklist": [],
     }
     result = normalise_analysis(out, text)
-    item = result["requirements"][0]
-    assert item["status"] == "unclear" and "Conflicts" in item["reason"]
+    # Round 3: the downgraded item only restates one side of the conflict, so it is merged into the conflict
+    # (which keeps both quotes and the question) instead of appearing a second time as an unclear item.
+    assert not any(r["title"] == "English only site" for r in result["requirements"])
+    assert not [r for r in result["requirements"] if r["status"] == "confirmed"]
     assert result["checklist"] == []
     assert result["validation"]["conflictDowngraded"] == 1
+    assert result["validation"]["conflictMerged"] == 1
 
 
 def test_quote_that_exists_but_does_not_support_the_claim():
@@ -174,9 +177,14 @@ def test_quote_that_exists_but_does_not_support_the_claim():
 
 def test_missing_item_already_in_request_is_flagged_for_review():
     out = clothing_output_as_seen_live()
-    out["requirements"] = [req("r1", "missing", "goal", "Clothing business website")]
-    item = next(r for r in normalise_analysis(out, CLOTHING)["requirements"] if r["title"] == "Clothing business website")
+    out["requirements"] = [req("r1", "missing", "design", "Attractive and affordable")]
+    item = next(r for r in normalise_analysis(out, CLOTHING)["requirements"] if r["title"] == "Attractive and affordable")
     assert "already mention" in item["review"]
+    # Round 3 (final review): a goal the request states plainly is confirmed from its own words instead of being
+    # shown as missing, whichever provider left it out.
+    out["requirements"] = [req("r1", "missing", "goal", "Clothing business website")]
+    goal = [r for r in normalise_analysis(out, CLOTHING)["requirements"] if r["category"] == "goal"]
+    assert [(g["status"], g["evidence"]) for g in goal] == [("confirmed", ["I need a website for my clothing business"])]
 
 
 @pytest.mark.parametrize("category, quote, vague", [

@@ -29,6 +29,7 @@ def create_app(config_class=Config, gemini_client=None, groq_client=None):
         client=gemini_client,
         thinking_level=app.config["GEMINI_THINKING_LEVEL"],
         max_output_tokens=app.config["GEMINI_MAX_OUTPUT_TOKENS"],
+        seed=app.config.get("AI_SEED"),
     )
     app.extensions["groq"] = GroqService(
         api_key=app.config["GROQ_API_KEY"],
@@ -37,6 +38,7 @@ def create_app(config_class=Config, gemini_client=None, groq_client=None):
         client=groq_client,
         reasoning_effort=app.config["GROQ_REASONING_EFFORT"],
         max_output_tokens=app.config["GROQ_MAX_OUTPUT_TOKENS"],
+        seed=app.config.get("AI_SEED"),
     )
 
     app.register_blueprint(health_bp, url_prefix="/api")
