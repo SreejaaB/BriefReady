@@ -30,7 +30,8 @@ def test_success_returns_frontend_schema(make_client):
     for c in body["completeness"]:
         assert set(c) == {"id", "label", "status", "note"}
     for q in body["questions"]:
-        assert set(q) == {"id", "priority", "question", "impact", "relatedIds"}
+        # Round 3 Improvement 3 adds dependency and priority notes to every question.
+        assert set(q) == {"id", "priority", "question", "impact", "relatedIds", "blocks", "affects", "priorityReason"}
     for f in body["brief"]:
         assert set(f) == {"id", "label", "value"}
     for d in body["checklist"]:

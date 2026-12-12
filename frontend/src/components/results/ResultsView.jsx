@@ -23,6 +23,7 @@ import { formatFullResult } from '../../utils/formatResult.js'
 import { STATUS_ORDER } from '../../utils/constants.js'
 import { attentionItems, defaultFilter, itemLocation } from '../../utils/workspace.js'
 import { analysisSummary } from '../../utils/messages.js'
+import { scopeOf } from '../../utils/scope.js'
 
 const scrollBehavior = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')
 
@@ -94,6 +95,10 @@ export default function ResultsView({ request, analysis: base, onReset, onEditsC
           mark.scrollIntoView({ behavior, block: 'center' })
           mark.focus({ preventScroll: true })
         }
+      } else if (focusTarget.kind === 'question') {
+        const el = document.getElementById(`question-${focusTarget.id}`)
+        el?.scrollIntoView({ behavior, block: 'center' })
+        el?.focus({ preventScroll: true })
       } else if (focusTarget.kind === 'answer') {
         const el = document.getElementById(`answered-${focusTarget.id}`)
         el?.scrollIntoView({ behavior, block: 'center' })
@@ -134,6 +139,11 @@ export default function ResultsView({ request, analysis: base, onReset, onEditsC
   const showAnswer = useCallback((questionId) => {
     setSection('clarify')
     setFocusTarget({ kind: 'answer', id: questionId, n: Date.now() })
+  }, [])
+
+  const showQuestion = useCallback((questionId) => {
+    setSection('clarify')
+    setFocusTarget({ kind: 'question', id: questionId, n: Date.now() })
   }, [])
 
   function handleNewRequest() {
@@ -214,6 +224,8 @@ export default function ResultsView({ request, analysis: base, onReset, onEditsC
               attention={attention}
               validation={analysis.validation}
               onNavigate={navigate}
+              scope={scopeOf(analysis)}
+              onShowQuestion={showQuestion}
             />
           </div>
           <div id="panel-requirements" role="tabpanel" aria-labelledby="tab-requirements" tabIndex={-1} hidden={section !== 'requirements'} className="focus:outline-none">

@@ -72,7 +72,7 @@ function ClarificationEvidence({ r, verifiedKeys, onSelect, onShowAnswer }) {
   )
 }
 
-function RequirementCard({ r, verifiedKeys, active, onSelect, onShowAnswer }) {
+function RequirementCard({ r, feature, verifiedKeys, active, onSelect, onShowAnswer }) {
   const Icon = STATUS_ICONS[r.status]
   return (
     <li id={`item-${r.id}`} tabIndex={-1} className={cardClass(r.status, active)}>
@@ -88,6 +88,11 @@ function RequirementCard({ r, verifiedKeys, active, onSelect, onShowAnswer }) {
             )}
           </h3>
           {r.detail && r.detail !== r.title && <p className="mt-0.5 text-sm text-slate-700">{r.detail}</p>}
+          {feature && (
+            <p className="mt-1 text-xs text-slate-600" data-testid="detail-of">
+              Open detail of a confirmed requirement: <span className="font-medium text-navy-950">{feature.title}</span>
+            </p>
+          )}
         </div>
       </div>
       {r.reason && (
@@ -213,7 +218,7 @@ export default function RequirementsSection({ requirements, conflicts, counts, f
           <ul className="space-y-3">
             {filter === 'conflict'
               ? items.map((c) => <ConflictCard key={c.id} c={c} verifiedKeys={verifiedKeys} active={activeId === c.id} onSelect={onSelect} />)
-              : items.map((r) => <RequirementCard key={r.id} r={r} verifiedKeys={verifiedKeys} active={activeId === r.id} onSelect={onSelect} onShowAnswer={onShowAnswer} />)}
+              : items.map((r) => <RequirementCard key={r.id} r={r} feature={r.detailOf ? requirements.find((x) => x.id === r.detailOf) : null} verifiedKeys={verifiedKeys} active={activeId === r.id} onSelect={onSelect} onShowAnswer={onShowAnswer} />)}
           </ul>
         )}
       </div>

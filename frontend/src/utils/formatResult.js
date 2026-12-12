@@ -1,4 +1,5 @@
 import { describeProvenance } from './provenance.js'
+import { formatScope, scopeOf } from './scope.js'
 import { PRIORITY_META, PRIORITY_ORDER, STATUS_META, COMPLETENESS_META } from './constants.js'
 
 // Plain-text formatters used by every copy button. They read the current,
@@ -86,6 +87,7 @@ export function formatFullResult({ request, analysis, brief, checklist, complete
     '',
     formatCompleteness(analysis.completeness, completeness),
     '',
+    ...(scopeOf(analysis) ? [formatScope(scopeOf(analysis)), ''] : []),
     formatQuestions(questions ?? analysis.questions),
     '',
     formatBrief(brief, analysis.projectTitle),

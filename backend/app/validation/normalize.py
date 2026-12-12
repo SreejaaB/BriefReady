@@ -22,10 +22,11 @@ The output shape matches frontend/src/data/mockAnalysis.js.
 
 import re
 
-from . import contradictions, coverage, money, quality, recovery
+from . import contradictions, coverage, money, quality, recovery, scope
 from .categories import (
     BRIEF_FIELDS,
     COMPLETENESS_CATEGORIES,
+    COMPLETENESS_IDS,
     PRIORITIES,
     REQUIREMENT_CATEGORIES,
     REQUIREMENT_STATUSES,
@@ -320,24 +321,50 @@ def _project_word(request):
     return "project"
 
 
-def _question_for_group(category, items, request):
-    """One specific question for the open items of one category that have no question yet."""
+def _question_for_group(category, items, request, profile=None, confirmed_categories=()):
+    """One specific question for open items that ask for the same decision and have no question yet.
+
+    Worded for the project type (a logo job is asked when it needs the final files, not its launch
+    date), and quoting the client's own words when an item is unclear.
+    """
+    profile = profile or scope.project_profile(request)
     if all("question" in i for i in items):  # conflicts carry their own resolving question
         conflict = items[0]
         return {"question": conflict["question"], "impact": "Resolves contradictory statements in the request.",
                 "relatedIds": [i["id"] for i in items]}
+    detail_item = next((i for i in items if i.get("detailKind") and i.get("status") == "missing"), None)
+    if detail_item is not None:  # the open rules of a confirmed feature, asked by name
+        return {**scope.detail_question(detail_item, profile, request), "relatedIds": [i["id"] for i in items]}
     quote = next((q for i in items if i.get("status") == "unclear" for q in i.get("evidence", [])), None)
-    template = QUESTION_TEMPLATES.get(category)
-    if category == "pages" and quality.is_single_page(request):
-        template = "Which sections should the page include, and in what order?"
-    if template:
-        question = template.format(thing=_project_word(request))
+    template = scope.question_template(category, profile, quality.is_single_page(request))
+    specific = [i for i in items if i.get("status") == "missing" and not _restates_category(i["title"], category)
+                and i["title"] != scope.DELIVERABLE_TITLE]
+    if category in ("features", "other", "maintenance") and specific and not quote:
+        # A named missing topic ("Customer accounts") is asked about by name, not with the generic template.
+        question = f"Do you need {_join_titles(specific).rstrip('.').lower()}, and if so, what should be included?"
+    elif specific and not quote and category in confirmed_categories:
+        # Part of this topic is already confirmed ("₹20,000 per month"): ask for the named open detail
+        # ("Ad spend split"), never again for what the client already gave.
+        question = f"Could you confirm the {_join_titles(specific).rstrip('.').lower()}?"
+    elif template:
+        question = template
     else:
         question = f"Can you tell us more about: {_join_titles(items).rstrip('.')}?"
     if quote:
-        question = f"You said “{quote}”. {question}"
-    return {"question": question, "impact": IMPACT_TEXT.get(category, IMPACT_TEXT["other"]),
+        quote = quote.rstrip()
+        question = f"You said “{quote}”{'' if quote[-1:] in '.!?' else '.'} {question}"
+    return {"question": question, "impact": scope.impact_text(category, profile),
             "relatedIds": [i["id"] for i in items]}
+
+
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _invented_numbers(text, request, items):
+    """Numbers in a question or impact that neither the request nor its items contain (an AI estimate)."""
+    known = request + " " + " ".join(" ".join(i.get("evidence") or []) for i in items)
+    known_numbers = {n.replace(",", "") for n in _NUMBER.findall(known)}
+    return any(n.replace(",", "") not in known_numbers for n in _NUMBER.findall(text or ""))
 
 
 def build_sections(request, requirements, conflicts, *, relevant, covered_by, raw_questions, raw_checklist,
@@ -367,7 +394,9 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
 
     # ---- Completeness: deterministic, from the validated items; irrelevant categories are not scored ----
     completeness = []
+    profile = scope.project_profile(request)
     for cid, label in COMPLETENESS_CATEGORIES:
+        label = scope.category_label(cid, profile, label)
         confirmed = in_category(by_status["confirmed"], (cid,))
         unclear = in_category(by_status["unclear"], (cid,))
         missing = in_category(by_status["missing"], (cid,))
@@ -385,7 +414,8 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
             continue
         if cid not in relevant and not (confirmed or unclear or missing or conflicting):
             completeness.append({"id": cid, "label": label, "status": "not_applicable",
-                                 "note": quality.NOT_RELEVANT_NOTES.get(cid, "Not relevant to this request.")})
+                                 "note": scope.not_relevant_note(cid, profile, quality.NOT_RELEVANT_NOTES.get(
+                                     cid, "Not relevant to this request."))})
             continue
         if conflicting:
             status = "conflict"
@@ -405,7 +435,19 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
         note = ". ".join(p.rstrip(".") for p in parts) + "." if parts else "Not mentioned."
         completeness.append({"id": cid, "label": label, "status": status, "note": note[: LIMITS["note"]]})
 
-    # ---- Questions: tied to open items, deduplicated, prioritised by impact ----
+    # ---- Questions: tied to open items, specific, one per decision, prioritised by dependencies ----
+    profile = scope.project_profile(request)
+    confirmed_categories = {r["category"] for r in by_status["confirmed"] if r["id"] not in excluded_ids}
+    for key in ("questionsRewritten", "impactsReplaced", "duplicateQuestionsMerged"):
+        stats.setdefault(key, 0)
+
+    def item_key(rid):
+        return scope.decision_key(open_items[rid])
+
+    def covers(keys_a, keys_b):
+        """Every decision in keys_b is already asked for in keys_a."""
+        return all(any(scope.same_decision(a, b) for a in keys_a) for b in keys_b)
+
     questions = []
     for item in raw_questions:
         if not isinstance(item, dict):
@@ -421,50 +463,104 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
         if not related:  # not tied to any open item (or only to confirmed/dropped ones)
             stats["itemsDropped"] += 1
             continue
-        if keep_ids:
-            # Questions the user may have edited or answered: merged only when they ask about exactly the same items.
-            same = next((q for q in questions if set(q["relatedIds"]) == set(related)), None)
-        else:
-            same = next((q for q in questions if quality.similar(q["question"], text) or set(q["relatedIds"]) == set(related)), None)
+        items = [open_items[r] for r in related]
+        impact = _text(item.get("impact"), LIMITS["impact"])
+        if not scope.question_relevant(text, items, profile) or _invented_numbers(text, request, items) \
+                or quality.INJECTION.search(text):
+            # Generic, about another topic, or with figures nobody gave: ask specifically about the linked items,
+            # using every open item of the same decision (so the client's own words can be quoted).
+            keys = {item_key(r) for r in related}
+            context = items + [i for iid, i in open_items.items() if iid not in related and "question" not in i
+                               and any(scope.same_decision(item_key(iid), k) for k in keys)]
+            # The new wording asks for the first decision only, so it is linked only to that decision's items;
+            # the other items are asked about by their own question.
+            first = item_key(related[0])
+            related = [r for r in related if scope.same_decision(item_key(r), first)]
+            items = [open_items[r] for r in related]
+            context = [i for i in context if scope.same_decision(item_key(i["id"]), first)]
+            generated = _question_for_group(items[0]["category"], context, request, profile, confirmed_categories)
+            text = generated["question"]
+            impact = generated["impact"]
+            stats["questionsRewritten"] += 1
+        if impact and (_invented_numbers(impact, request, items) or len(quality.content_stems(impact)) < 3):
+            impact = ""  # an estimate or an empty phrase: replaced by the deterministic impact below
+            stats["impactsReplaced"] += 1
+        keys = [item_key(r) for r in related]
+        same = next((q for q in questions if set(q["relatedIds"]) == set(related)), None)
+        # The same decision asked twice in different words: merged, keeping every requirement link.
+        # Different decisions in one category ("online booking" and "customer accounts") stay apart.
+        same = same or next((q for q in questions if covers(q["_keys"], keys)), None)
+        if same is None:
+            wider = next((q for q in questions if covers(keys, q["_keys"])), None)
+            if wider is not None:
+                # The new question asks for more: it takes the earlier one's place (and keeps its id).
+                wider.update({"question": text, "impact": impact or wider["impact"],
+                              "relatedIds": related + [r for r in wider["relatedIds"] if r not in related],
+                              "_keys": keys + [k for k in wider["_keys"] if k not in keys]})
+                stats["questionsMerged"] += 1
+                stats["duplicateQuestionsMerged"] += 1
+                continue
         if same is not None:
             same["relatedIds"] += [r for r in related if r not in same["relatedIds"]]
+            same["_keys"] += [k for k in keys if k not in same["_keys"]]
             stats["questionsMerged"] += 1
+            stats["duplicateQuestionsMerged"] += 1
             continue
-        entry = {"question": text, "impact": _text(item.get("impact"), LIMITS["impact"]), "relatedIds": related}
+        entry = {"question": text, "impact": impact, "relatedIds": related, "_keys": keys}
         if keep_ids and isinstance(item.get("id"), str) and item["id"]:
             entry["id"] = item["id"][:40]
             for key in ("followUpOf", "answerId"):
                 if isinstance(item.get(key), str):
                     entry[key] = item[key][:40]
         questions.append(entry)
+    # Each open item is asked about by one question only (the first one that names it).
+    linked = set()
+    for q in questions:
+        q["relatedIds"] = [r for r in q["relatedIds"] if not (r in linked or linked.add(r))]
+    questions = [q for q in questions if q["relatedIds"]]
     covered = {rid for q in questions for rid in q["relatedIds"]}
     uncovered = [i for iid, i in open_items.items() if iid not in covered]
     for conflict in [i for i in uncovered if "question" in i]:
-        questions.append(_question_for_group(conflict["category"], [conflict], request))
+        questions.append({**_question_for_group(conflict["category"], [conflict], request, profile),
+                          "_keys": [item_key(conflict["id"])]})
         stats["questionsAdded"] += 1
-    for category in QUESTION_CATEGORY_ORDER:
-        group = [i for i in uncovered if "question" not in i and i["category"] == category]
-        if group:
-            questions.append(_question_for_group(category, group, request))
-            stats["questionsAdded"] += 1
+    groups = []
+    rank = lambda i: QUESTION_CATEGORY_ORDER.index(i["category"]) if i["category"] in QUESTION_CATEGORY_ORDER else 99
+    for item in sorted([i for i in uncovered if "question" not in i], key=rank):
+        key = item_key(item["id"])
+        asked = next((q for q in questions if any(scope.same_decision(k, key) for k in q["_keys"])), None)
+        if asked is not None:
+            # Already asked under another item of the same decision: linked there, not asked twice.
+            asked["relatedIds"].append(item["id"])
+            continue
+        group = next((g for g in groups if scope.same_decision(g[0], key)), None)
+        if group is None:
+            groups.append((key, [item]))
+        else:
+            group[1].append(item)
+    for key, group in groups:
+        questions.append({**_question_for_group(group[0]["category"], group, request, profile, confirmed_categories),
+                          "_keys": [key]})
+        stats["questionsAdded"] += 1
+    scope.plan_questions(questions, open_items, profile)
     for q in questions:
         items = [open_items[r] for r in q["relatedIds"]]
-        q["priority"] = _priority_for(items)
         if not q["impact"]:
-            q["impact"] = IMPACT_TEXT.get(items[0]["category"], IMPACT_TEXT["other"])
-        q["_rank"] = min(QUESTION_CATEGORY_ORDER.index(i["category"]) if i["category"] in QUESTION_CATEGORY_ORDER else 99
-                         for i in items)
-    questions.sort(key=lambda q: (PRIORITIES.index(q["priority"]), q["_rank"]))
+            q["impact"] = scope.impact_text(items[0]["category"], profile)
+        q["_rank"] = min(rank(i) for i in items)
+    questions.sort(key=lambda q: (PRIORITIES.index(q["priority"]), not q["_conflict"], -q["_blocks"], q["_rank"]))
+    extra_keys = ("blocks", "affects", "priorityReason")
     if keep_ids:
         used = set()
         kept_questions = []
         for q in questions[:MAX_QUESTIONS]:
             qid = q.get("id") or "q-" + "-".join(q["relatedIds"])  # stable: derived from the items it asks about
+            qid = qid[:40]
             if qid in used:
                 continue
             used.add(qid)
             entry = {"id": qid, "priority": q["priority"], "question": q["question"], "impact": q["impact"],
-                     "relatedIds": q["relatedIds"]}
+                     "relatedIds": q["relatedIds"], **{k: q[k] for k in extra_keys}}
             for key in ("followUpOf", "answerId"):
                 if q.get(key):
                     entry[key] = q[key]
@@ -472,7 +568,8 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
         questions = kept_questions
     else:
         questions = [
-            {"id": f"q{n}", "priority": q["priority"], "question": q["question"], "impact": q["impact"], "relatedIds": q["relatedIds"]}
+            {"id": f"q{n}", "priority": q["priority"], "question": q["question"], "impact": q["impact"],
+             "relatedIds": q["relatedIds"], **{k: q[k] for k in extra_keys}}
             for n, q in enumerate(questions[:MAX_QUESTIONS], start=1)
         ]
 
@@ -483,7 +580,8 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
     # requirement is never dropped.
     brief = []
     kind = quality.project_kind(quality.without_exclusions(request))
-    labels = {"features": "Confirmed features" if kind != "other" else "Confirmed deliverables"}
+    labels = {"features": "Confirmed features" if kind != "other" else "Confirmed deliverables",
+              "technical": scope.category_label("technical", profile, "Domain and hosting")}
     if quality.is_single_page(request):
         labels["pages"] = "Page sections (single-page website)"
     in_scope = [r for r in by_status["confirmed"] if r["id"] not in excluded_ids]
@@ -518,7 +616,12 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
         if conflicting_here:
             lines.append(TO_BE_CONFIRMED_CONFLICT)
         elif lines and open_here:
-            lines.append(STILL_TO_CONFIRM)
+            # The open rules of a confirmed feature are named, so the brief says what is still to be agreed.
+            details = [r for r in open_here if r.get("detailKind") and r["status"] == "missing"]
+            if details:
+                lines.append(f"Still to be agreed: {_join_titles(details).rstrip('.')}")
+            if len(details) < len(open_here):
+                lines.append(STILL_TO_CONFIRM)
         brief.append({"id": fid, "label": labels.get(fid, label), "value": "\n".join(lines)[: LIMITS["brief"]] or TO_BE_CONFIRMED})
 
     # ---- Checklist: tasks backed by confirmed, in-scope requirements only ----
@@ -557,7 +660,9 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
     else:
         checklist = [{"id": f"d{n}", **task} for n, task in enumerate(checklist[:max_checklist], start=1)]
 
-    return {"completeness": completeness, "questions": questions, "brief": brief, "checklist": checklist}
+    scope_summary = scope.build_scope(requirements, conflicts, questions, profile, is_excluded_item)
+    return {"completeness": completeness, "questions": questions, "brief": brief, "checklist": checklist,
+            "scope": scope_summary}
 
 
 def normalise_analysis(raw, request):
@@ -807,9 +912,14 @@ def normalise_analysis(raw, request):
 
     # Irrelevant categories: a "missing" item there is an assumption (e.g. payment for a brochure site).
     relevant = quality.relevant_categories(request, candidates + [{**c, "status": "conflict"} for c in conflicts])
+    # Refined by the project type: an unknown or software-only project is not given website topics.
+    profile = scope.project_profile(request)
+    relevant = scope.adjust_relevant(relevant, profile, candidates + [{**c, "status": "conflict"} for c in conflicts],
+                                     request)
+    covered_patterns = dict(COVERED_BY, design=scope.design_answer_pattern(profile, COVERED_BY["design"]))
     kept = []
     for r in candidates:
-        if r["status"] == "missing" and r["category"] in quality.NOT_RELEVANT_NOTES and r["category"] not in relevant:
+        if r["status"] == "missing" and r["category"] in COMPLETENESS_IDS and r["category"] not in relevant:
             stats["assumptionsRemoved"] += 1
             continue
         if r["status"] == "missing":
@@ -817,12 +927,15 @@ def normalise_analysis(raw, request):
             # (e.g. "Completion criteria" when measurable criteria are stated, "Brand colours" when colours are given).
             quotes = [q for c in candidates if c["status"] == "confirmed" and c["category"] == r["category"]
                       and not EXCLUDED_PREFIX.match(c["title"]) for q in c["evidence"]]
-            if quality.already_answered(r["title"], quotes) or (quotes and _restates_category(r["title"], r["category"])):
+            start_date = r["category"] == "timeline" and re.search(r"\bstart", r["title"], re.I) and \
+                not any(contradictions.parse_date(q) for q in quotes)  # "for 3 months" does not say when it starts
+            if not start_date and (quality.already_answered(r["title"], quotes)
+                                   or (quotes and _restates_category(r["title"], r["category"]))):
                 stats["answeredRemoved"] += 1
                 continue
             # Answered by a confirmed statement filed under another category ("I already own the domain" under
             # Other answers a missing "Domain name"): needs both the category's concrete evidence and shared wording.
-            pattern = COVERED_BY.get(r["category"])
+            pattern = covered_patterns.get(r["category"])
             others = [q for c in candidates if c["status"] == "confirmed" and c["category"] != r["category"]
                       and not c.get("excluded") for q in c["evidence"] if pattern and pattern.search(q)]
             if others and quality.already_answered(r["title"], others):
@@ -864,7 +977,7 @@ def normalise_analysis(raw, request):
     for cid, label in COMPLETENESS_CATEGORIES:
         if cid in present or cid not in relevant or not real_answer:
             continue
-        pattern = COVERED_BY.get(cid)
+        pattern = covered_patterns.get(cid)
         answering = [r for r in buckets["confirmed"] if not r.get("excluded") and pattern
                      and any(pattern.search(q) for q in r["evidence"])]
         if answering:
@@ -872,11 +985,39 @@ def normalise_analysis(raw, request):
             continue
         if quality.excluded_by_request(request, label):
             continue
-        gap = {"model_id": "", "status": "missing", "category": cid, "title": label, "detail": GAP_DETAIL[cid],
+        unknown_goal = cid == "goal" and not profile["known"]  # the first decision: what should be made
+        gap = {"model_id": "", "status": "missing", "category": cid,
+               "title": scope.DELIVERABLE_TITLE if unknown_goal else scope.category_label(cid, profile, label),
+               "detail": scope.DELIVERABLE_DETAIL if unknown_goal else scope.gap_detail(cid, profile, GAP_DETAIL[cid]),
                "reason": GAP_REASON, "evidence": [], "review": None, "preference": False}
         buckets["missing"].append(gap)
         seen.append(gap)
         stats["gapsAdded"] = stats.get("gapsAdded", 0) + 1
+
+    # Unknown project type: what is being made is the first open decision, unless a confirmed statement names it.
+    if real_answer and scope.needs_deliverable(profile, [q for r in buckets["confirmed"] for q in r["evidence"]]) \
+            and not any(r["category"] == "goal" and r["status"] != "confirmed" for r in seen):
+        gap = {"model_id": "", "status": "missing", "category": "goal", "title": scope.DELIVERABLE_TITLE,
+               "detail": scope.DELIVERABLE_DETAIL, "reason": GAP_REASON, "evidence": [], "review": None,
+               "preference": False}
+        buckets["missing"].insert(0, gap)
+        seen.append(gap)
+        stats["gapsAdded"] = stats.get("gapsAdded", 0) + 1
+
+    # Confirmed features named without the rules that change the work (booking, ordering, loyalty, accounts,
+    # connections, payment methods), and a start date when only a duration is given: the feature stays
+    # confirmed and the missing detail becomes its own open decision, linked to it.
+    if real_answer:
+        details = scope.detail_decisions(
+            [r for r in buckets["confirmed"]], [r for r in seen if r["status"] != "confirmed"], conflicts,
+            request, profile, blocked=injected + quality.exclusion_spans(request))
+        for feature, kind, title, detail in details:
+            gap = {"model_id": "", "status": "missing", "category": feature["category"], "title": title,
+                   "detail": detail, "reason": scope.DETAIL_REASON, "evidence": [], "review": None,
+                   "preference": False, "detail_of": feature, "detail_kind": kind}
+            buckets["missing"].append(gap)
+            seen.append(gap)
+            stats["detailsAdded"] = stats.get("detailsAdded", 0) + 1
 
     requirements = []
     prefix = {"confirmed": "c", "unclear": "u", "missing": "m"}
@@ -891,6 +1032,9 @@ def normalise_analysis(raw, request):
                 stats["flaggedForReview"] += 1
             if r.get("preference"):
                 entry["preference"] = True  # stated as a preference ("ideally", "if possible"), not a must
+            if r.get("detail_of"):
+                entry["detailOf"] = r["detail_of"]["id"]  # the confirmed feature whose rules are still open
+                entry["detailKind"] = r["detail_kind"]
             requirements.append(entry)
     for r in seen:
         if r["model_id"]:

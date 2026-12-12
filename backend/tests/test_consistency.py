@@ -114,9 +114,13 @@ def test_questions_cover_every_open_item_and_nothing_else(make_client):
     by_text = {q["question"]: q for q in body["questions"]}
     assert by_text["Who provides photos?"]["relatedIds"] == ["m1"]  # unknown id "zz9" dropped
     assert by_text["Which pages are needed at launch?"]["relatedIds"] == ["x2"]  # added from the conflict
-    assert by_text["How will you decide that the work is complete and approved?"]["relatedIds"] == ["m2"]  # added
+    # Round 3 Improvement 3: the template names what is being made (a website here), not "the work".
+    assert by_text["How will you decide that the website is complete and approved?"]["relatedIds"] == ["m2"]  # added
     assert by_text["Do you already have a domain name and hosting, or should we arrange them?"]["relatedIds"] == ["m3"]
-    assert body["validation"]["questionsAdded"] == 5  # conflict x2, gaps m2 and m3, and the two unlisted statements
+    # Round 3 Improvement 3: the second unlisted timeline statement (u4) asks for the same decision as the
+    # deadline question, so it is linked to that question instead of getting a second timeline question.
+    assert by_text["What is the exact deadline?"]["relatedIds"] == ["u1", "u4"]
+    assert body["validation"]["questionsAdded"] == 4  # conflict x2, gaps m2 and m3, and the unlisted design statement
 
 
 def test_questions_about_confirmed_items_only_are_dropped(make_client):

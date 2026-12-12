@@ -1,5 +1,6 @@
 import { ArrowRight, CircleCheck, CircleHelp, CircleX, MessageCircleQuestion, ShieldCheck, TriangleAlert } from 'lucide-react'
 import CompletenessPanel from './CompletenessPanel.jsx'
+import ScopePanel from './ScopePanel.jsx'
 import { describeServerChecks } from '../../utils/serverChecks.js'
 
 const CARDS = [
@@ -11,7 +12,7 @@ const CARDS = [
 const ATTENTION_ICONS = { conflict: TriangleAlert, question: MessageCircleQuestion, unclear: CircleHelp, missing: CircleX }
 const ATTENTION_TONES = { conflict: 'text-red-700', question: 'text-navy-700', unclear: 'text-amber-700', missing: 'text-rose-700' }
 
-export default function OverviewSection({ summaryText, counts, completeness, categories, attention, validation, onNavigate }) {
+export default function OverviewSection({ summaryText, counts, completeness, categories, attention, validation, onNavigate, scope, onShowQuestion }) {
   const corrections = describeServerChecks(validation)
   return (
     <div className="space-y-5">
@@ -85,6 +86,8 @@ export default function OverviewSection({ summaryText, counts, completeness, cat
           )}
         </section>
       </div>
+
+      {scope && <ScopePanel scope={scope} onShowQuestion={onShowQuestion} onNavigate={onNavigate} />}
     </div>
   )
 }

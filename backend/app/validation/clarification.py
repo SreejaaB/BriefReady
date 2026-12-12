@@ -23,11 +23,11 @@ Principles
 import copy
 import re
 
-from . import contradictions, money, quality, recovery
+from . import contradictions, money, quality, recovery, scope
 from .categories import COMPLETENESS_CATEGORIES, REQUIREMENT_CATEGORIES, REQUIREMENT_STATUSES
 from .consistency import consistency_issues
 from .evidence import verify_quotes
-from .normalize import COVERED_BY, LIMITS, QUESTION_TEMPLATES, _project_word, build_sections, is_excluded_item
+from .normalize import COVERED_BY, LIMITS, build_sections, is_excluded_item
 
 OUTCOMES = ("resolved", "partial", "contradictory", "unrelated")
 MAX_FOLLOW_UP_DEPTH = 4
@@ -275,9 +275,12 @@ def _follow_up_text(proposal, answer, target, request):
     text = _text(proposal.get("followUpQuestion"), LIMITS["question"])
     if text and text.endswith("?") and not quality.INJECTION.search(text) and len(text) >= 12:
         return text
-    template = QUESTION_TEMPLATES.get(target["category"])
+    profile = scope.project_profile(request)
+    if target.get("detailKind"):  # the open rules of a confirmed feature
+        return "Your answer did not settle this yet. " + scope.detail_question(target, profile, request)["question"]
+    template = scope.question_template(target["category"], profile, quality.is_single_page(request))
     if template:
-        return "Your answer did not settle this yet. " + template.format(thing=_project_word(request))
+        return "Your answer did not settle this yet. " + template
     return f"Could you clarify: {target['title']}?"
 
 

@@ -7,6 +7,7 @@ returned as validation.consistencyIssues and logged, and the tests require it to
 """
 
 from . import quality
+from .scope import scope_issues
 
 EXCLUDED_FIELD = "excluded"
 PREFERENCES_FIELD = "preferences"
@@ -111,4 +112,8 @@ def consistency_issues(analysis, request, answers=None):
             issues.append(f"{c['label']} is partial without confirmed or unclear items")
         if c["status"] == "not_applicable" and [r for r in here if r["id"] not in excluded]:
             issues.append(f"{c['label']} is not relevant but has items")
+
+    # Scope summary (Round 3 Improvement 3): confirmed scope only from confirmed items, every open item
+    # in the unresolved scope, every scope-critical decision asked.
+    issues.extend(scope_issues(analysis))
     return issues

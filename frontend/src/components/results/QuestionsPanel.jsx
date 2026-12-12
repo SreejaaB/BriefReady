@@ -178,6 +178,11 @@ function QuestionItem({ q, n, itemTitles, onSelect, onEdit, onRevert, onRemove, 
               {answerable && <StatusBadge status={status} />}
             </div>
             {q.impact && <p className="mt-1 text-sm text-slate-600"><span className="font-medium text-slate-700">Why ask:</span> {q.impact}</p>}
+            {q.priorityReason && (
+              <p className="mt-0.5 text-xs text-slate-500" data-testid="priority-reason">
+                <span className="font-medium text-slate-600">Why this priority:</span> {q.priorityReason}
+              </p>
+            )}
             {followUpSource?.outcome && (
               <div className="mt-2 rounded-lg bg-amber-50/70 px-3 py-2 text-sm text-amber-950 ring-1 ring-amber-600/20 ring-inset">
                 <p><span className="font-medium">Previous answer:</span> “{followUpSource.answer}”</p>
