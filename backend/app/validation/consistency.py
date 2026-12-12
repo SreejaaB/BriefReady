@@ -12,8 +12,21 @@ EXCLUDED_FIELD = "excluded"
 PREFERENCES_FIELD = "preferences"
 
 
-def consistency_issues(analysis, request):
+def _answer_quotes(item):
+    clar = item.get("clarification")
+    if not isinstance(clar, dict) or clar.get("outcome") != "resolved":
+        return []
+    return [q for q in clar.get("quotes") or [] if isinstance(q, str)]
+
+
+def consistency_issues(analysis, request, answers=None):
+    """answers: {answerId: answer text} for an analysis updated with client clarification answers.
+
+    An item confirmed by a client answer has no quote in the request: it must instead have quotes that are
+    found word for word in that answer. Without answers (a first analysis) such an item is an issue.
+    """
     issues = []
+    answers = answers or {}
     reqs = analysis["requirements"]
     conflicts = analysis["conflicts"]
     if not reqs and not conflicts:
@@ -26,8 +39,14 @@ def consistency_issues(analysis, request):
     open_ids = {r["id"] for r in reqs if r["status"] != "confirmed"} | {c["id"] for c in conflicts}
 
     for r in reqs:
-        if r["status"] == "confirmed" and not r["evidence"]:
+        answer_quotes = _answer_quotes(r)
+        if r["status"] == "confirmed" and not r["evidence"] and not answer_quotes:
             issues.append(f"Confirmed item without evidence: {r['title']}")
+        if answer_quotes:
+            text = answers.get((r.get("clarification") or {}).get("answerId"), "")
+            for q in answer_quotes:
+                if q not in text:
+                    issues.append(f"Quote not in the client's answer: {q[:40]}")
         if r["status"] == "missing" and r["evidence"]:
             issues.append(f"Missing item with evidence: {r['title']}")
         for q in r["evidence"]:
@@ -52,7 +71,7 @@ def consistency_issues(analysis, request):
             issues.append(f"Confirmed item missing from the brief: {r['title']}")
         if r.get("preference") and line in scope_text:
             issues.append(f"Preference listed as mandatory: {r['title']}")
-        for q in r["evidence"]:
+        for q in list(r["evidence"]) + _answer_quotes(r):
             text = "\n".join(brief.values())
             if q not in text and not any(q[a:b].strip() in text for a, b in quality.clauses(q)):
                 issues.append(f"Brief omits evidence of {r['title']}")

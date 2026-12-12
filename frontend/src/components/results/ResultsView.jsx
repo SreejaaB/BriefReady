@@ -14,6 +14,8 @@ import DeliverablesChecklist from './DeliverablesChecklist.jsx'
 import ProviderInfo from './ProviderInfo.jsx'
 import WorkspaceTabs from './WorkspaceTabs.jsx'
 import { useResultEditor } from '../../hooks/useResultEditor.js'
+import { useClarification } from '../../hooks/useClarification.js'
+import { clarificationProgress, settledQuestions } from '../../utils/clarification.js'
 import { useMediaQuery } from '../../hooks/useMediaQuery.js'
 import { buildHighlights, verifiedQuoteKeys } from '../../utils/evidence.js'
 import { computeCompleteness } from '../../utils/completeness.js'
@@ -24,8 +26,11 @@ import { analysisSummary } from '../../utils/messages.js'
 
 const scrollBehavior = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')
 
-export default function ResultsView({ request, analysis, onReset, onEditsChange }) {
-  const editor = useResultEditor(analysis)
+export default function ResultsView({ request, analysis: base, onReset, onEditsChange }) {
+  const editor = useResultEditor(base)
+  // Client answers and the analysis they produce. The request and the base analysis never change.
+  const clar = useClarification({ request, base, onAnalysisChange: editor.sync })
+  const analysis = clar.analysis
   const [activeId, setActiveId] = useState(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [section, setSection] = useState('overview')
@@ -38,7 +43,17 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
     () => [...analysis.requirements, ...analysis.conflicts.map((c) => ({ ...c, status: 'conflict' }))],
     [analysis],
   )
-  const { spans, notFound } = useMemo(() => buildHighlights(request, evidenceItems), [request, evidenceItems])
+  // Request wording that a client answer has since clarified or superseded stays highlighted as history.
+  const highlightItems = useMemo(
+    () => [
+      ...evidenceItems,
+      ...analysis.requirements
+        .filter((r) => r.originalEvidence?.length)
+        .map((r) => ({ id: r.id, title: r.title, status: 'clarified', evidence: r.originalEvidence })),
+    ],
+    [analysis, evidenceItems],
+  )
+  const { spans, notFound } = useMemo(() => buildHighlights(request, highlightItems), [request, highlightItems])
   const verifiedKeys = useMemo(() => verifiedQuoteKeys(spans), [spans])
   const totalQuotes = spans.length + notFound.length
   const itemTitles = useMemo(() => Object.fromEntries(evidenceItems.map((i) => [i.id, i.title])), [evidenceItems])
@@ -56,7 +71,13 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
     unverified: notFound.length,
   })
 
-  useEffect(() => onEditsChange?.(editor.hasEdits), [editor.hasEdits, onEditsChange])
+  const hasWork = editor.hasEdits || clar.hasAnswers
+  useEffect(() => onEditsChange?.(hasWork), [hasWork, onEditsChange])
+  const progress = useMemo(
+    () => clarificationProgress(base.questions, analysis.questions, clar.applied, clar.outcomes),
+    [base, analysis, clar.applied, clar.outcomes],
+  )
+  const settled = useMemo(() => settledQuestions(base.questions, analysis.questions, clar.applied), [base, analysis, clar.applied])
 
   // Scroll and focus after React has rendered the newly selected section.
   useEffect(() => {
@@ -73,6 +94,10 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
           mark.scrollIntoView({ behavior, block: 'center' })
           mark.focus({ preventScroll: true })
         }
+      } else if (focusTarget.kind === 'answer') {
+        const el = document.getElementById(`answered-${focusTarget.id}`)
+        el?.scrollIntoView({ behavior, block: 'center' })
+        el?.focus({ preventScroll: true })
       } else if (focusTarget.kind === 'section') {
         document.getElementById('workspace-top')?.scrollIntoView({ behavior, block: 'start' })
         document.getElementById(`panel-${focusTarget.id}`)?.focus({ preventScroll: true })
@@ -106,13 +131,18 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
     [analysis],
   )
 
+  const showAnswer = useCallback((questionId) => {
+    setSection('clarify')
+    setFocusTarget({ kind: 'answer', id: questionId, n: Date.now() })
+  }, [])
+
   function handleNewRequest() {
-    if (editor.hasEdits) setConfirmOpen(true)
+    if (hasWork || clar.busy) setConfirmOpen(true)
     else onReset()
   }
 
   const fullText = () =>
-    formatFullResult({ request, analysis, brief: editor.brief, checklist: editor.checklist, questions: editor.questions, completeness })
+    formatFullResult({ request, analysis, brief: editor.brief, checklist: editor.checklist, questions: editor.questions, completeness, answers: clar.applied })
 
   const badges = {
     requirements: counts.confirmed + counts.unclear + counts.missing + counts.conflict,
@@ -127,6 +157,11 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
           <p className="flex items-center gap-1.5 text-sm font-medium text-teal-800">
             <CircleCheck className="size-4" aria-hidden="true" />
             Analysis complete
+            {clar.applied.length > 0 && (
+              <span className="text-slate-600" data-testid="clarified-note">
+                · updated with {clar.applied.length} client answer{clar.applied.length === 1 ? '' : 's'}
+              </span>
+            )}
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-navy-950 sm:text-3xl">{analysis.projectTitle}</h1>
         </div>
@@ -191,6 +226,7 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
               verifiedKeys={verifiedKeys}
               activeId={activeId}
               onSelect={select}
+              onShowAnswer={showAnswer}
             />
           </div>
           <div id="panel-clarify" role="tabpanel" aria-labelledby="tab-clarify" tabIndex={-1} hidden={section !== 'clarify'} className="focus:outline-none">
@@ -202,6 +238,9 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
               onRevert={editor.revertQuestion}
               onAdd={editor.addQuestion}
               onRemove={editor.removeQuestion}
+              clar={clar}
+              progress={progress}
+              settled={settled}
             />
           </div>
           <div id="panel-brief" role="tabpanel" aria-labelledby="tab-brief" tabIndex={-1} hidden={section !== 'brief'} className="space-y-4 focus:outline-none">
@@ -222,10 +261,10 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
               ))}
             </div>
             <div hidden={briefTab !== 'brief'}>
-              <ProjectBrief fields={editor.brief} title={analysis.projectTitle} analysis={analysis} onChange={editor.updateBriefField} onRevert={editor.revertBriefField} />
+              <ProjectBrief fields={editor.brief} title={analysis.projectTitle} analysis={analysis} onChange={editor.updateBriefField} onRevert={editor.revertBriefField} onTakeUpdate={editor.takeUpdatedBrief} onKeepEdit={editor.keepBriefEdit} />
             </div>
             <div hidden={briefTab !== 'checklist'}>
-              <DeliverablesChecklist items={editor.checklist} onToggle={editor.toggleItem} onEdit={editor.editItem} onAdd={editor.addItem} onRemove={editor.removeItem} />
+              <DeliverablesChecklist items={editor.checklist} onToggle={editor.toggleItem} onEdit={editor.editItem} onAdd={editor.addItem} onRemove={editor.removeItem} onAcknowledge={editor.acknowledgeTask} />
             </div>
           </div>
 
@@ -241,7 +280,7 @@ export default function ResultsView({ request, analysis, onReset, onEditsChange 
       <ConfirmDialog
         open={confirmOpen}
         title="Discard your edits?"
-        message="Starting a new request removes this analysis and every change you made to the brief, questions and checklist. Copy anything you need first."
+        message={`Starting a new request removes this analysis, ${clar.applied.length || Object.keys(clar.drafts).length ? 'the client answers you entered, ' : ''}and every change you made to the brief, questions and checklist.${clar.busy ? ' The answer being checked is cancelled.' : ''} Copy anything you need first.`}
         confirmLabel="Discard and start new"
         cancelLabel="Keep editing"
         onCancel={() => setConfirmOpen(false)}

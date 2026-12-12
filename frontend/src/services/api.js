@@ -84,3 +84,15 @@ export function postAnalyze(text, { signal } = {}) {
     signal,
   })
 }
+
+// Applies the client's answers to clarification questions (see backend/app/routes/clarify.py).
+// Takes about as long as an analysis when new answers are checked by the AI; a rebuild
+// without new answers (removing one) needs no AI call and is quick.
+export function postClarify(body, { signal } = {}) {
+  return request('/api/clarify', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    timeoutMs: CLIENT_TIMEOUT_MS,
+    signal,
+  })
+}

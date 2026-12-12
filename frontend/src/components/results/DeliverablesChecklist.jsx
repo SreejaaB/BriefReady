@@ -7,7 +7,7 @@ import Button from '../common/Button.jsx'
 import IconAction from '../common/IconAction.jsx'
 import { formatChecklist } from '../../utils/formatResult.js'
 
-function ChecklistItem({ item, onToggle, onEdit, onRemove }) {
+function ChecklistItem({ item, onToggle, onEdit, onRemove, onAcknowledge }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(item.text)
   const checkboxId = `check-${item.id}`
@@ -64,6 +64,17 @@ function ChecklistItem({ item, onToggle, onEdit, onRemove }) {
             <label htmlFor={checkboxId} className={`block cursor-pointer pt-0.5 text-sm transition-colors ${item.done ? 'text-slate-500 line-through' : 'text-slate-900'}`}>
               {item.text}
             </label>
+            {item.outOfScope && (
+              <p className="mt-1.5 text-xs text-amber-900" role="status">
+                No longer backed by a confirmed requirement after a client answer. Kept because you ticked or edited it; delete it if it no longer applies.
+              </p>
+            )}
+            {item.changed && !item.outOfScope && (
+              <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-amber-900" role="status">
+                The requirement behind this task changed after a client answer{item.text !== item.originalText ? ` (now: “${item.originalText}”)` : ''}. Check it still applies.
+                <button type="button" onClick={() => onAcknowledge(item.id)} className="font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-teal-600">OK</button>
+              </p>
+            )}
             {(item.origin === 'user' || item.text !== item.originalText) && (
               <div className="mt-1.5">
                 <SourceBadge edited={item.origin === 'generated' && item.text !== item.originalText} added={item.origin === 'user'} />
@@ -82,7 +93,7 @@ function ChecklistItem({ item, onToggle, onEdit, onRemove }) {
   )
 }
 
-export default function DeliverablesChecklist({ items, onToggle, onEdit, onAdd, onRemove }) {
+export default function DeliverablesChecklist({ items, onToggle, onEdit, onAdd, onRemove, onAcknowledge }) {
   const [newText, setNewText] = useState('')
   const done = items.filter((i) => i.done).length
   const pct = items.length ? Math.round((done / items.length) * 100) : 0
@@ -100,7 +111,7 @@ export default function DeliverablesChecklist({ items, onToggle, onEdit, onAdd, 
       id="checklist"
       title="Deliverables checklist"
       icon={ListChecks}
-      description="Tasks from the confirmed requirements. Tick them off as you go."
+      description="Tasks from the confirmed requirements, updated when client answers confirm more. Tick them off as you go."
       actions={<CopyButton getText={() => formatChecklist(items)} label="Copy checklist" title="Copy the checklist with its current progress" />}
     >
       <div className="flex items-center gap-3">
@@ -117,7 +128,7 @@ export default function DeliverablesChecklist({ items, onToggle, onEdit, onAdd, 
       ) : (
         <ul className="mt-4 space-y-2">
           {items.map((item) => (
-            <ChecklistItem key={item.id} item={item} onToggle={onToggle} onEdit={onEdit} onRemove={onRemove} />
+            <ChecklistItem key={item.id} item={item} onToggle={onToggle} onEdit={onEdit} onRemove={onRemove} onAcknowledge={onAcknowledge} />
           ))}
         </ul>
       )}

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { mergeEditorState } from '../utils/clarification.js'
 
 // Holds the user's editable copy of the brief, checklist and questions. The original
 // generated values are kept alongside, so the UI can show what was edited and
@@ -18,6 +19,8 @@ function initialState(analysis) {
       originalPriority: q.priority,
     })),
     removedGenerated: 0,
+    deletedQuestions: [],
+    deletedTasks: [],
   }
 }
 
@@ -29,7 +32,7 @@ export function useResultEditor(analysis) {
   }, [])
 
   const revertBriefField = useCallback((id) => {
-    setState((s) => ({ ...s, brief: s.brief.map((f) => (f.id === id ? { ...f, value: f.original } : f)) }))
+    setState((s) => ({ ...s, brief: s.brief.map((f) => (f.id === id ? { ...f, value: f.original, staleEdit: false } : f)) }))
   }, [])
 
   const toggleItem = useCallback((id) => {
@@ -52,6 +55,7 @@ export function useResultEditor(analysis) {
         ...s,
         checklist: s.checklist.filter((i) => i.id !== id),
         removedGenerated: s.removedGenerated + (item?.origin === 'generated' ? 1 : 0),
+        deletedTasks: item?.origin === 'generated' ? [...s.deletedTasks, id] : s.deletedTasks,
       }
     })
   }, [])
@@ -85,8 +89,29 @@ export function useResultEditor(analysis) {
         ...s,
         questions: s.questions.filter((x) => x.id !== id),
         removedGenerated: s.removedGenerated + (q?.origin === 'generated' ? 1 : 0),
+        deletedQuestions: q?.origin === 'generated' ? [...s.deletedQuestions, id] : s.deletedQuestions,
       }
     })
+  }, [])
+
+  // A clarification answer changed the analysis: take the update, keeping the user's edits (see mergeEditorState).
+  const sync = useCallback((next) => setState((s) => mergeEditorState(s, next)), [])
+
+  const takeUpdatedBrief = useCallback((id) => {
+    setState((s) => ({
+      ...s,
+      brief: s.brief
+        .filter((f) => !(f.id === id && f.removed))
+        .map((f) => (f.id === id ? { ...f, value: f.original, staleEdit: false } : f)),
+    }))
+  }, [])
+
+  const keepBriefEdit = useCallback((id) => {
+    setState((s) => ({ ...s, brief: s.brief.map((f) => (f.id === id ? { ...f, staleEdit: false } : f)) }))
+  }, [])
+
+  const acknowledgeTask = useCallback((id) => {
+    setState((s) => ({ ...s, checklist: s.checklist.map((i) => (i.id === id ? { ...i, changed: false } : i)) }))
   }, [])
 
   const hasEdits = useMemo(
@@ -111,5 +136,9 @@ export function useResultEditor(analysis) {
     revertQuestion,
     addQuestion,
     removeQuestion,
+    sync,
+    takeUpdatedBrief,
+    keepBriefEdit,
+    acknowledgeTask,
   }
 }

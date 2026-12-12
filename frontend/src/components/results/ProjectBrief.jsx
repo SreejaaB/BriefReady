@@ -10,7 +10,7 @@ import { printBrief } from '../../utils/print.js'
 
 // The brief as a document: headings are read-only, the text under each heading
 // is editable. Edits never change the original request or re-run the analysis.
-export default function ProjectBrief({ fields, title, analysis, onChange, onRevert }) {
+export default function ProjectBrief({ fields, title, analysis, onChange, onRevert, onTakeUpdate, onKeepEdit }) {
   const editedCount = fields.filter((f) => f.value !== f.original).length
   return (
     <section id="brief" aria-labelledby="brief-heading" className="scroll-mt-28">
@@ -39,7 +39,7 @@ export default function ProjectBrief({ fields, title, analysis, onChange, onReve
           <h2 id="brief-heading" className="mt-1 text-2xl font-bold tracking-tight text-navy-950">{title}</h2>
           <p className="mt-2 text-sm text-slate-600">
             Based on your client’s confirmed requirements. Anything marked <strong className="font-semibold text-amber-800">To be confirmed</strong> still
-            needs an answer. Editing here does not change the original request, re-run the analysis or update other sections.
+            needs an answer. Applying client answers in Clarify updates this brief; your own edits are kept. Editing here does not change the original request or other sections.
           </p>
         </header>
         <div className="divide-y divide-slate-100">
@@ -61,6 +61,20 @@ export default function ProjectBrief({ fields, title, analysis, onChange, onReve
                     </Button>
                   )}
                 </div>
+                {f.staleEdit && (
+                  <div className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950 ring-1 ring-amber-600/30 ring-inset" role="status">
+                    <p>
+                      {f.removed
+                        ? 'A client answer changed the analysis and this section is no longer generated. Your edited text is kept.'
+                        : 'A client answer updated this section, but you had edited it, so your text was kept.'}
+                    </p>
+                    {!f.removed && <p className="mt-1 text-xs whitespace-pre-wrap text-amber-900">Updated text: {f.original}</p>}
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button variant="secondary" size="sm" onClick={() => onTakeUpdate(f.id)}>{f.removed ? 'Remove this section' : 'Use updated text'}</Button>
+                      <Button variant="ghost" size="sm" onClick={() => onKeepEdit(f.id)}>Keep my edit</Button>
+                    </div>
+                  </div>
+                )}
                 <textarea
                   id={inputId}
                   value={f.value}

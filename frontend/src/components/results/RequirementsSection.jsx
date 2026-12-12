@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Eye, Info, MessageCircleQuestion } from 'lucide-react'
+import { Eye, History, Info, MessageCircleQuestion, MessageSquareReply } from 'lucide-react'
 import CopyButton from '../common/CopyButton.jsx'
 import EvidenceQuote from './EvidenceQuote.jsx'
 import { STATUS_META } from '../../utils/constants.js'
@@ -27,7 +27,52 @@ function cardClass(status, active) {
   }`
 }
 
-function RequirementCard({ r, verifiedKeys, active, onSelect }) {
+// Evidence from the client's clarification answer, traceable to its question, and the request wording it replaced.
+function ClarificationEvidence({ r, verifiedKeys, onSelect, onShowAnswer }) {
+  const clar = r.clarification
+  if (!clar) return null
+  const resolved = clar.outcome === 'resolved'
+  return (
+    <div className={`mt-3 rounded-xl px-3 py-2 text-sm ring-1 ring-inset ${resolved ? 'bg-teal-50/60 ring-teal-600/25' : 'bg-amber-50/60 ring-amber-600/25'}`} data-testid="clarification-evidence">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-navy-900">
+        <MessageSquareReply className="size-3.5 text-teal-700" aria-hidden="true" />
+        {resolved ? 'Confirmed by your client’s answer' : 'Your client answered, but this is still open'}
+      </p>
+      <p className="mt-1 text-xs text-slate-600">Question: “{clar.question}”</p>
+      {clar.quotes?.length > 0 && (
+        <ul className="mt-1.5 space-y-1" aria-label={`Client answer wording for ${r.title}`}>
+          {clar.quotes.map((q) => (
+            <li key={q} className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200/70 ring-inset">
+              <q className="text-slate-900">{q}</q>
+              <span className="ml-1 text-xs text-teal-800">(found word for word in the answer)</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!resolved && clar.reason && <p className="mt-1 text-xs text-amber-950">{clar.reason}</p>}
+      {onShowAnswer && (
+        <button type="button" onClick={() => onShowAnswer(clar.questionId)} className="mt-1.5 text-xs font-medium text-teal-800 underline underline-offset-2 hover:text-teal-900 focus-visible:outline-2 focus-visible:outline-teal-600">
+          View the answer in Clarify
+        </button>
+      )}
+      {resolved && r.originalEvidence?.length > 0 && (
+        <div className="mt-2 border-t border-teal-600/15 pt-2">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+            <History className="size-3.5" aria-hidden="true" />
+            {r.history?.status === 'conflict' ? 'Replaces these conflicting statements in the request' : 'Originally in the request'}
+          </p>
+          <ul className="mt-1 space-y-1.5">
+            {r.originalEvidence.map((q) => (
+              <EvidenceQuote key={q} quote={q} verified={verifiedKeys.has(`${r.id}::${q}`)} onShow={() => onSelect(r.id, 'card')} />
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RequirementCard({ r, verifiedKeys, active, onSelect, onShowAnswer }) {
   const Icon = STATUS_ICONS[r.status]
   return (
     <li id={`item-${r.id}`} tabIndex={-1} className={cardClass(r.status, active)}>
@@ -59,14 +104,15 @@ function RequirementCard({ r, verifiedKeys, active, onSelect }) {
           <span><span className="font-medium">Check this:</span> {r.review}</span>
         </p>
       )}
+      <ClarificationEvidence r={r} verifiedKeys={verifiedKeys} onSelect={onSelect} onShowAnswer={onShowAnswer} />
       {r.evidence.length > 0 ? (
         <ul className="mt-3 space-y-2" aria-label={`Client wording for ${r.title}`}>
           {r.evidence.map((q) => (
             <EvidenceQuote key={q} quote={q} verified={verifiedKeys.has(`${r.id}::${q}`)} onShow={() => onSelect(r.id, 'card')} />
           ))}
         </ul>
-      ) : (
-        <p className="mt-3 text-xs text-slate-500">Not mentioned by the client.</p>
+      ) : r.clarification?.outcome === 'resolved' ? null : (
+        <p className="mt-3 text-xs text-slate-500">Not mentioned in the original request.</p>
       )}
     </li>
   )
@@ -91,6 +137,11 @@ function ConflictCard({ c, verifiedKeys, active, onSelect }) {
         <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-navy-700" aria-hidden="true" />
         <span><span className="font-semibold">Ask your client:</span> {c.question}</span>
       </p>
+      {c.clarification && (
+        <p className="mt-2 rounded-lg bg-amber-50/70 px-3 py-2 text-sm text-amber-950 ring-1 ring-amber-600/25 ring-inset">
+          <span className="font-medium">Client answered:</span> {c.clarification.quotes?.[0] ? <q>{c.clarification.quotes[0]}</q> : 'an answer was applied'}. Still open: {c.clarification.reason}
+        </p>
+      )}
     </li>
   )
 }
@@ -108,7 +159,7 @@ function ConflictSide({ index, q, c, verifiedKeys, onSelect, last }) {
   )
 }
 
-export default function RequirementsSection({ requirements, conflicts, counts, filter, onFilter, verifiedKeys, activeId, onSelect }) {
+export default function RequirementsSection({ requirements, conflicts, counts, filter, onFilter, verifiedKeys, activeId, onSelect, onShowAnswer }) {
   const tabRefs = useRef({})
   const items = filter === 'conflict' ? conflicts : requirements.filter((r) => r.status === filter)
 
@@ -162,7 +213,7 @@ export default function RequirementsSection({ requirements, conflicts, counts, f
           <ul className="space-y-3">
             {filter === 'conflict'
               ? items.map((c) => <ConflictCard key={c.id} c={c} verifiedKeys={verifiedKeys} active={activeId === c.id} onSelect={onSelect} />)
-              : items.map((r) => <RequirementCard key={r.id} r={r} verifiedKeys={verifiedKeys} active={activeId === r.id} onSelect={onSelect} />)}
+              : items.map((r) => <RequirementCard key={r.id} r={r} verifiedKeys={verifiedKeys} active={activeId === r.id} onSelect={onSelect} onShowAnswer={onShowAnswer} />)}
           </ul>
         )}
       </div>

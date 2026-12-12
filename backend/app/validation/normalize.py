@@ -101,6 +101,16 @@ def _restates_category(title, category):
                 and any(w in names for w in tokens))
 
 
+# Wording of tasks added after a clarification answer confirms a requirement (a budget is not "delivered").
+TASK_TEMPLATES = {
+    "budget": "Plan and price the work within the agreed budget: {title}",
+    "timeline": "Schedule the work to meet: {title}",
+    "payment": "Set up the agreed payment method: {title}",
+    "pages": "Build the agreed pages: {title}",
+    "content": "Collect the agreed content: {title}",
+    "acceptance": "Agree sign-off using: {title}",
+    "technical": "Arrange: {title}",
+}
 # Category order used to sort questions within a priority: scope, cost and time first.
 QUESTION_CATEGORY_ORDER = ["goal", "features", "pages", "budget", "timeline", "payment", "content", "design",
                            "technical", "acceptance", "maintenance", "other"]
@@ -236,6 +246,14 @@ def _quote_text(quote, title, preference_quotes):
     return " … ".join(keep)
 
 
+def answer_evidence(item):
+    """Quotes from the client's clarification answer that confirmed this item (empty for request-only items)."""
+    clar = item.get("clarification") if isinstance(item, dict) else None
+    if not isinstance(clar, dict) or clar.get("outcome") != "resolved":
+        return []
+    return [q for q in clar.get("quotes") or [] if isinstance(q, str) and q]
+
+
 def _brief_line(r, preference_quotes=(), title=None):
     """'• Title: description (“quote”; “quote”)' from the validated item and all of its evidence.
 
@@ -244,12 +262,13 @@ def _brief_line(r, preference_quotes=(), title=None):
     """
     title = title or r["title"]
     quotes = [_quote_text(q, r["title"], [p for p in preference_quotes if p not in r["evidence"]]) for q in r["evidence"]]
-    quoted = "; ".join(f"“{q}”" for q in quotes)
+    answer_quotes = answer_evidence(r)
+    quoted = "; ".join([f"“{q}”" for q in quotes] + [f"client answer: “{q}”" for q in answer_quotes])
     detail = (r.get("detail") or "").strip()
-    joined = " ".join(r["evidence"])
+    joined = " ".join(list(r["evidence"]) + answer_quotes)
     useful = (detail and detail.rstrip(".").lower() != r["title"].lower()
               and not quality.similar(detail, r["title"], 0.9)
-              and not quality.contradicts_specifics(detail, r["evidence"])
+              and not quality.contradicts_specifics(detail, list(r["evidence"]) + answer_quotes)
               and len(quality.content_stems(detail) & quality.content_stems(joined)) >= 1
               and not quality.similar(detail, joined, 0.7) and detail.strip(" .") not in joined)
     return f"• {title}: {detail.rstrip('.')}. ({quoted})" if useful else f"• {title}: {quoted}"
@@ -319,6 +338,226 @@ def _question_for_group(category, items, request):
         question = f"You said “{quote}”. {question}"
     return {"question": question, "impact": IMPACT_TEXT.get(category, IMPACT_TEXT["other"]),
             "relatedIds": [i["id"] for i in items]}
+
+
+def build_sections(request, requirements, conflicts, *, relevant, covered_by, raw_questions, raw_checklist,
+                   id_map, stats, keep_ids=False, max_checklist=MAX_CHECKLIST):
+    """Completeness, questions, brief and checklist from validated requirements and conflicts.
+
+    Used by normalise_analysis (first analysis) and by the clarification workflow (after client answers
+    are applied), so both build every section with the same rules.
+
+    keep_ids: questions and tasks that already have an id keep it (so the user's edits, answers and ticks
+    stay attached across updates); new ones get ids derived from the items they belong to.
+    """
+    by_status = {s: [r for r in requirements if r["status"] == s] for s in REQUIREMENT_STATUSES}
+    confirmed_ids = {r["id"] for r in by_status["confirmed"]}
+    excluded_ids = {r["id"] for r in by_status["confirmed"] if is_excluded_item(r)}
+    # Topics the client ruled out: only excluded items there, or (for payment) mentioned only inside an exclusion.
+    excluded_categories = {cid for cid in REQUIREMENT_CATEGORIES
+                           if cid not in relevant
+                           and any(r["id"] in excluded_ids and r["category"] == cid for r in requirements)
+                           and not any(r["id"] not in excluded_ids and r["category"] == cid for r in requirements)
+                           and not any(c["category"] == cid for c in conflicts)}
+    open_items = {r["id"]: r for r in by_status["unclear"] + by_status["missing"]}
+    open_items.update({c["id"]: c for c in conflicts})
+
+    def in_category(items, categories):
+        return [i for i in items if i["category"] in categories]
+
+    # ---- Completeness: deterministic, from the validated items; irrelevant categories are not scored ----
+    completeness = []
+    for cid, label in COMPLETENESS_CATEGORIES:
+        confirmed = in_category(by_status["confirmed"], (cid,))
+        unclear = in_category(by_status["unclear"], (cid,))
+        missing = in_category(by_status["missing"], (cid,))
+        conflicting = in_category(conflicts, (cid,))
+        parts = []
+        if cid in excluded_categories:
+            completeness.append({"id": cid, "label": label, "status": "not_applicable",
+                                 "note": ("Excluded by the client: " + ", ".join(EXCLUDED_PREFIX.sub("", r["title"]) or r["title"]
+                                                                   for r in confirmed[:3]) + ".")[: LIMITS["note"]]})
+            continue
+        confirmed = [r for r in confirmed if r["id"] not in excluded_ids]
+        if cid in covered_by and not (confirmed or unclear or missing or conflicting):
+            completeness.append({"id": cid, "label": label, "status": "covered",
+                                 "note": f"Covered by: {_join_titles(covered_by[cid])}."[: LIMITS["note"]]})
+            continue
+        if cid not in relevant and not (confirmed or unclear or missing or conflicting):
+            completeness.append({"id": cid, "label": label, "status": "not_applicable",
+                                 "note": quality.NOT_RELEVANT_NOTES.get(cid, "Not relevant to this request.")})
+            continue
+        if conflicting:
+            status = "conflict"
+            parts.append(f"Conflicting: {_join_titles(conflicting)}")
+        elif confirmed and not (unclear or missing):
+            status = "covered"
+        elif confirmed or unclear:
+            status = "partial"
+        else:
+            status = "missing"
+        if confirmed:
+            parts.append(f"Confirmed: {_join_titles(confirmed)}")
+        if unclear:
+            parts.append(f"Unclear: {_join_titles(unclear)}")
+        if missing:
+            parts.append(f"Missing: {_join_titles(missing)}")
+        note = ". ".join(p.rstrip(".") for p in parts) + "." if parts else "Not mentioned."
+        completeness.append({"id": cid, "label": label, "status": status, "note": note[: LIMITS["note"]]})
+
+    # ---- Questions: tied to open items, deduplicated, prioritised by impact ----
+    questions = []
+    for item in raw_questions:
+        if not isinstance(item, dict):
+            continue
+        text = _text(item.get("question"), LIMITS["question"])
+        if not text:
+            continue
+        related = []
+        for rid in _list(item.get("relatedIds")):
+            mapped = id_map.get(str(rid), str(rid))
+            if mapped in open_items and mapped not in related:
+                related.append(mapped)
+        if not related:  # not tied to any open item (or only to confirmed/dropped ones)
+            stats["itemsDropped"] += 1
+            continue
+        if keep_ids:
+            # Questions the user may have edited or answered: merged only when they ask about exactly the same items.
+            same = next((q for q in questions if set(q["relatedIds"]) == set(related)), None)
+        else:
+            same = next((q for q in questions if quality.similar(q["question"], text) or set(q["relatedIds"]) == set(related)), None)
+        if same is not None:
+            same["relatedIds"] += [r for r in related if r not in same["relatedIds"]]
+            stats["questionsMerged"] += 1
+            continue
+        entry = {"question": text, "impact": _text(item.get("impact"), LIMITS["impact"]), "relatedIds": related}
+        if keep_ids and isinstance(item.get("id"), str) and item["id"]:
+            entry["id"] = item["id"][:40]
+            for key in ("followUpOf", "answerId"):
+                if isinstance(item.get(key), str):
+                    entry[key] = item[key][:40]
+        questions.append(entry)
+    covered = {rid for q in questions for rid in q["relatedIds"]}
+    uncovered = [i for iid, i in open_items.items() if iid not in covered]
+    for conflict in [i for i in uncovered if "question" in i]:
+        questions.append(_question_for_group(conflict["category"], [conflict], request))
+        stats["questionsAdded"] += 1
+    for category in QUESTION_CATEGORY_ORDER:
+        group = [i for i in uncovered if "question" not in i and i["category"] == category]
+        if group:
+            questions.append(_question_for_group(category, group, request))
+            stats["questionsAdded"] += 1
+    for q in questions:
+        items = [open_items[r] for r in q["relatedIds"]]
+        q["priority"] = _priority_for(items)
+        if not q["impact"]:
+            q["impact"] = IMPACT_TEXT.get(items[0]["category"], IMPACT_TEXT["other"])
+        q["_rank"] = min(QUESTION_CATEGORY_ORDER.index(i["category"]) if i["category"] in QUESTION_CATEGORY_ORDER else 99
+                         for i in items)
+    questions.sort(key=lambda q: (PRIORITIES.index(q["priority"]), q["_rank"]))
+    if keep_ids:
+        used = set()
+        kept_questions = []
+        for q in questions[:MAX_QUESTIONS]:
+            qid = q.get("id") or "q-" + "-".join(q["relatedIds"])  # stable: derived from the items it asks about
+            if qid in used:
+                continue
+            used.add(qid)
+            entry = {"id": qid, "priority": q["priority"], "question": q["question"], "impact": q["impact"],
+                     "relatedIds": q["relatedIds"]}
+            for key in ("followUpOf", "answerId"):
+                if q.get(key):
+                    entry[key] = q[key]
+            kept_questions.append(entry)
+        questions = kept_questions
+    else:
+        questions = [
+            {"id": f"q{n}", "priority": q["priority"], "question": q["question"], "impact": q["impact"], "relatedIds": q["relatedIds"]}
+            for n, q in enumerate(questions[:MAX_QUESTIONS], start=1)
+        ]
+
+    # ---- Brief: every confirmed requirement, with its verified quote, and nothing else ----
+    # Sections follow the project type: a branding job gets no Pages or hosting section, and a
+    # single-page site lists sections, not pages. A section is left out only when its topic is not
+    # relevant AND nothing (confirmed, unclear, missing or conflicting) belongs to it, so a confirmed
+    # requirement is never dropped.
+    brief = []
+    kind = quality.project_kind(quality.without_exclusions(request))
+    labels = {"features": "Confirmed features" if kind != "other" else "Confirmed deliverables"}
+    if quality.is_single_page(request):
+        labels["pages"] = "Page sections (single-page website)"
+    in_scope = [r for r in by_status["confirmed"] if r["id"] not in excluded_ids]
+    preferences = [r for r in in_scope if r.get("preference")]
+    mandatory = [r for r in in_scope if not r.get("preference")]
+    preference_quotes = [q for r in preferences for q in r["evidence"]]
+    for fid, label, categories in BRIEF_FIELDS:
+        if fid == "excluded":
+            lines = [_brief_line(r, title=EXCLUDED_PREFIX.sub("", r["title"]) or r["title"])
+                     for r in by_status["confirmed"] if r["id"] in excluded_ids]
+            brief.append({"id": fid, "label": label, "value": "\n".join(lines) or "Nothing excluded by the client."})
+            continue
+        if fid == "preferences":
+            if preferences:
+                brief.append({"id": fid, "label": label,
+                              "value": "\n".join(_brief_line(r) for r in preferences)[: LIMITS["brief"]]})
+            continue
+        lines = [_brief_line(r, preference_quotes) for r in in_category(mandatory, categories)]
+        if not lines and fid in COVERED_BY:
+            # Nothing filed here, but a confirmed item elsewhere states it ("Use pastel green and cream colours"
+            # inside a deliverables item): point to it instead of showing only "To be confirmed".
+            pattern = COVERED_BY[fid]
+            lines = [f"• From “{r['title']}”: “{q}”" for r in mandatory if r["category"] not in categories
+                     for q in r["evidence"] if pattern.search(q)][:3]
+        open_here = in_category(by_status["unclear"] + by_status["missing"], categories)
+        conflicting_here = in_category(conflicts, categories)
+        prefs_here = in_category(preferences, categories)
+        if not lines and not open_here and not conflicting_here and (prefs_here or not (set(categories) & relevant)):
+            continue  # not relevant (or only optional wishes, listed under Preferences) and nothing else was said
+        if not lines and not open_here and not conflicting_here and set(categories) <= excluded_categories:
+            continue  # the client excluded this topic: it is listed under Out of scope, not "To be confirmed"
+        if conflicting_here:
+            lines.append(TO_BE_CONFIRMED_CONFLICT)
+        elif lines and open_here:
+            lines.append(STILL_TO_CONFIRM)
+        brief.append({"id": fid, "label": labels.get(fid, label), "value": "\n".join(lines)[: LIMITS["brief"]] or TO_BE_CONFIRMED})
+
+    # ---- Checklist: tasks backed by confirmed, in-scope requirements only ----
+    checklist = []
+    in_scope_ids = confirmed_ids - excluded_ids
+    for item in raw_checklist:
+        if not isinstance(item, dict):
+            continue
+        text = _text(item.get("text"), LIMITS["task"])
+        ids = []
+        for rid in _list(item.get("requirementIds")):
+            mapped = id_map.get(str(rid), str(rid))
+            if mapped in in_scope_ids and mapped not in ids:
+                ids.append(mapped)
+        if not text or not ids:
+            stats["itemsDropped"] += 1
+            continue
+        task = {"text": text, "requirementIds": ids}
+        if keep_ids and isinstance(item.get("id"), str) and item["id"]:
+            task["id"] = item["id"][:40]
+        checklist.append(task)
+    tasked = {rid for task in checklist for rid in task["requirementIds"]}
+    for r in in_scope:
+        if r["id"] not in tasked:
+            task = {"text": f"Deliver: {r['title']}", "requirementIds": [r["id"]]}
+            if keep_ids:
+                task["id"] = f"d-{r['id']}"  # stable for the requirement, so ticks and edits stay attached
+                task["text"] = TASK_TEMPLATES.get(r["category"], "Deliver: {title}").format(title=r["title"])
+            checklist.append(task)
+            stats["tasksAdded"] += 1
+    if keep_ids:
+        seen_ids = set()
+        checklist = [t for t in checklist if not (t.get("id") in seen_ids or seen_ids.add(t.get("id")))][:max_checklist]
+        checklist = [{"id": t.get("id") or f"d-{t['requirementIds'][0]}", "text": t["text"], "requirementIds": t["requirementIds"]}
+                     for t in checklist]
+    else:
+        checklist = [{"id": f"d{n}", **task} for n, task in enumerate(checklist[:max_checklist], start=1)]
+
+    return {"completeness": completeness, "questions": questions, "brief": brief, "checklist": checklist}
 
 
 def normalise_analysis(raw, request):
@@ -660,188 +899,15 @@ def normalise_analysis(raw, request):
         if isinstance(target, dict):  # duplicate -> kept item
             id_map[model_id] = target["id"]
 
-    by_status = {s: [r for r in requirements if r["status"] == s] for s in REQUIREMENT_STATUSES}
-    confirmed_ids = {r["id"] for r in by_status["confirmed"]}
-    excluded_ids = {r["id"] for r in by_status["confirmed"] if is_excluded_item(r)}
-    # Topics the client ruled out: only excluded items there, or (for payment) mentioned only inside an exclusion.
-    excluded_categories = {cid for cid in REQUIREMENT_CATEGORIES
-                           if cid not in relevant
-                           and any(r["id"] in excluded_ids and r["category"] == cid for r in requirements)
-                           and not any(r["id"] not in excluded_ids and r["category"] == cid for r in requirements)
-                           and not any(c["category"] == cid for c in conflicts)}
-    open_items = {r["id"]: r for r in by_status["unclear"] + by_status["missing"]}
-    open_items.update({c["id"]: c for c in conflicts})
-
-    def in_category(items, categories):
-        return [i for i in items if i["category"] in categories]
-
-    # ---- Completeness: deterministic, from the validated items; irrelevant categories are not scored ----
-    completeness = []
-    for cid, label in COMPLETENESS_CATEGORIES:
-        confirmed = in_category(by_status["confirmed"], (cid,))
-        unclear = in_category(by_status["unclear"], (cid,))
-        missing = in_category(by_status["missing"], (cid,))
-        conflicting = in_category(conflicts, (cid,))
-        parts = []
-        if cid in excluded_categories:
-            completeness.append({"id": cid, "label": label, "status": "not_applicable",
-                                 "note": ("Excluded by the client: " + ", ".join(EXCLUDED_PREFIX.sub("", r["title"]) or r["title"]
-                                                                   for r in confirmed[:3]) + ".")[: LIMITS["note"]]})
-            continue
-        confirmed = [r for r in confirmed if r["id"] not in excluded_ids]
-        if cid in covered_by and not (confirmed or unclear or missing or conflicting):
-            completeness.append({"id": cid, "label": label, "status": "covered",
-                                 "note": f"Covered by: {_join_titles(covered_by[cid])}."[: LIMITS["note"]]})
-            continue
-        if cid not in relevant and not (confirmed or unclear or missing or conflicting):
-            completeness.append({"id": cid, "label": label, "status": "not_applicable",
-                                 "note": quality.NOT_RELEVANT_NOTES.get(cid, "Not relevant to this request.")})
-            continue
-        if conflicting:
-            status = "conflict"
-            parts.append(f"Conflicting: {_join_titles(conflicting)}")
-        elif confirmed and not (unclear or missing):
-            status = "covered"
-        elif confirmed or unclear:
-            status = "partial"
-        else:
-            status = "missing"
-        if confirmed:
-            parts.append(f"Confirmed: {_join_titles(confirmed)}")
-        if unclear:
-            parts.append(f"Unclear: {_join_titles(unclear)}")
-        if missing:
-            parts.append(f"Missing: {_join_titles(missing)}")
-        note = ". ".join(p.rstrip(".") for p in parts) + "." if parts else "Not mentioned."
-        completeness.append({"id": cid, "label": label, "status": status, "note": note[: LIMITS["note"]]})
-
-    # ---- Questions: tied to open items, deduplicated, prioritised by impact ----
-    questions = []
-    for item in _list(raw.get("questions")):
-        if not isinstance(item, dict):
-            continue
-        text = _text(item.get("question"), LIMITS["question"])
-        if not text:
-            continue
-        related = []
-        for rid in _list(item.get("relatedIds")):
-            mapped = id_map.get(str(rid), str(rid))
-            if mapped in open_items and mapped not in related:
-                related.append(mapped)
-        if not related:  # not tied to any open item (or only to confirmed/dropped ones)
-            stats["itemsDropped"] += 1
-            continue
-        same = next((q for q in questions if quality.similar(q["question"], text) or set(q["relatedIds"]) == set(related)), None)
-        if same is not None:
-            same["relatedIds"] += [r for r in related if r not in same["relatedIds"]]
-            stats["questionsMerged"] += 1
-            continue
-        questions.append({"question": text, "impact": _text(item.get("impact"), LIMITS["impact"]), "relatedIds": related})
-    covered = {rid for q in questions for rid in q["relatedIds"]}
-    uncovered = [i for iid, i in open_items.items() if iid not in covered]
-    for conflict in [i for i in uncovered if "question" in i]:
-        questions.append(_question_for_group(conflict["category"], [conflict], request))
-        stats["questionsAdded"] += 1
-    for category in QUESTION_CATEGORY_ORDER:
-        group = [i for i in uncovered if "question" not in i and i["category"] == category]
-        if group:
-            questions.append(_question_for_group(category, group, request))
-            stats["questionsAdded"] += 1
-    for q in questions:
-        items = [open_items[r] for r in q["relatedIds"]]
-        q["priority"] = _priority_for(items)
-        if not q["impact"]:
-            q["impact"] = IMPACT_TEXT.get(items[0]["category"], IMPACT_TEXT["other"])
-        q["_rank"] = min(QUESTION_CATEGORY_ORDER.index(i["category"]) if i["category"] in QUESTION_CATEGORY_ORDER else 99
-                         for i in items)
-    questions.sort(key=lambda q: (PRIORITIES.index(q["priority"]), q["_rank"]))
-    questions = [
-        {"id": f"q{n}", "priority": q["priority"], "question": q["question"], "impact": q["impact"], "relatedIds": q["relatedIds"]}
-        for n, q in enumerate(questions[:MAX_QUESTIONS], start=1)
-    ]
-
-    # ---- Brief: every confirmed requirement, with its verified quote, and nothing else ----
-    # Sections follow the project type: a branding job gets no Pages or hosting section, and a
-    # single-page site lists sections, not pages. A section is left out only when its topic is not
-    # relevant AND nothing (confirmed, unclear, missing or conflicting) belongs to it, so a confirmed
-    # requirement is never dropped.
-    brief = []
-    kind = quality.project_kind(quality.without_exclusions(request))
-    labels = {"features": "Confirmed features" if kind != "other" else "Confirmed deliverables"}
-    if quality.is_single_page(request):
-        labels["pages"] = "Page sections (single-page website)"
-    in_scope = [r for r in by_status["confirmed"] if r["id"] not in excluded_ids]
-    preferences = [r for r in in_scope if r.get("preference")]
-    mandatory = [r for r in in_scope if not r.get("preference")]
-    preference_quotes = [q for r in preferences for q in r["evidence"]]
-    for fid, label, categories in BRIEF_FIELDS:
-        if fid == "excluded":
-            lines = [_brief_line(r, title=EXCLUDED_PREFIX.sub("", r["title"]) or r["title"])
-                     for r in by_status["confirmed"] if r["id"] in excluded_ids]
-            brief.append({"id": fid, "label": label, "value": "\n".join(lines) or "Nothing excluded by the client."})
-            continue
-        if fid == "preferences":
-            if preferences:
-                brief.append({"id": fid, "label": label,
-                              "value": "\n".join(_brief_line(r) for r in preferences)[: LIMITS["brief"]]})
-            continue
-        lines = [_brief_line(r, preference_quotes) for r in in_category(mandatory, categories)]
-        if not lines and fid in COVERED_BY:
-            # Nothing filed here, but a confirmed item elsewhere states it ("Use pastel green and cream colours"
-            # inside a deliverables item): point to it instead of showing only "To be confirmed".
-            pattern = COVERED_BY[fid]
-            lines = [f"• From “{r['title']}”: “{q}”" for r in mandatory if r["category"] not in categories
-                     for q in r["evidence"] if pattern.search(q)][:3]
-        open_here = in_category(by_status["unclear"] + by_status["missing"], categories)
-        conflicting_here = in_category(conflicts, categories)
-        prefs_here = in_category(preferences, categories)
-        if not lines and not open_here and not conflicting_here and (prefs_here or not (set(categories) & relevant)):
-            continue  # not relevant (or only optional wishes, listed under Preferences) and nothing else was said
-        if not lines and not open_here and not conflicting_here and set(categories) <= excluded_categories:
-            continue  # the client excluded this topic: it is listed under Out of scope, not "To be confirmed"
-        if conflicting_here:
-            lines.append(TO_BE_CONFIRMED_CONFLICT)
-        elif lines and open_here:
-            lines.append(STILL_TO_CONFIRM)
-        brief.append({"id": fid, "label": labels.get(fid, label), "value": "\n".join(lines)[: LIMITS["brief"]] or TO_BE_CONFIRMED})
-
-    # ---- Checklist: tasks backed by confirmed, in-scope requirements only ----
-    checklist = []
-    in_scope_ids = confirmed_ids - excluded_ids
-    for item in _list(raw.get("checklist")):
-        if not isinstance(item, dict):
-            continue
-        text = _text(item.get("text"), LIMITS["task"])
-        ids = []
-        for rid in _list(item.get("requirementIds")):
-            mapped = id_map.get(str(rid), str(rid))
-            if mapped in in_scope_ids and mapped not in ids:
-                ids.append(mapped)
-        if not text or not ids:
-            stats["itemsDropped"] += 1
-            continue
-        checklist.append({"text": text, "requirementIds": ids})
-    tasked = {rid for task in checklist for rid in task["requirementIds"]}
-    for r in in_scope:
-        if r["id"] not in tasked:
-            checklist.append({"text": f"Deliver: {r['title']}", "requirementIds": [r["id"]]})
-            stats["tasksAdded"] += 1
-    checklist = [{"id": f"d{n}", **task} for n, task in enumerate(checklist[:MAX_CHECKLIST], start=1)]
-
     project_title = _text(raw.get("projectTitle"), LIMITS["title"], "Client project")
     if quality.title_from_injection(request, project_title, injected):
         project_title = "Client project"
         stats["injectionIgnored"] += 1
-    result = {
-        "projectTitle": project_title,
-        "requirements": requirements,
-        "conflicts": conflicts,
-        "completeness": completeness,
-        "questions": questions,
-        "brief": brief,
-        "checklist": checklist,
-        "validation": stats,
-    }
+    sections = build_sections(request, requirements, conflicts, relevant=relevant, covered_by=covered_by,
+                              raw_questions=_list(raw.get("questions")), raw_checklist=_list(raw.get("checklist")),
+                              id_map=id_map, stats=stats)
+    result = {"projectTitle": project_title, "requirements": requirements, "conflicts": conflicts, **sections,
+              "validation": stats}
     # Final cross-check between sections; reported, never hidden (the tests require it to be empty).
     stats["consistencyIssues"] = consistency_issues(result, request)
     return result

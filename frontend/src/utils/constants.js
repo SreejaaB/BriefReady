@@ -33,6 +33,16 @@ export const STATUS_META = {
     mark: '',
     accent: 'text-rose-700',
   },
+  // Request wording that a client answer has since clarified or replaced (kept as history).
+  clarified: {
+    label: 'Clarified by client answer',
+    plural: 'Clarified statements',
+    description: 'Wording from the request that a later client answer clarified or replaced.',
+    empty: '',
+    badge: 'bg-violet-50 text-violet-800 ring-violet-600/30',
+    mark: 'bg-violet-100 decoration-violet-700 decoration-dotted',
+    accent: 'text-violet-700',
+  },
   conflict: {
     label: 'Conflict',
     plural: 'Conflicts',

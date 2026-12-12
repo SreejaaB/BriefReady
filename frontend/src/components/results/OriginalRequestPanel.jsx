@@ -6,7 +6,7 @@ import { segmentText } from '../../utils/evidence.js'
 import { plural } from '../../utils/messages.js'
 
 const LEGEND = ['confirmed', 'unclear', 'conflict']
-const STYLE_NAMES = { confirmed: 'solid', unclear: 'dashed', conflict: 'wavy' }
+const STYLE_NAMES = { confirmed: 'solid', unclear: 'dashed', conflict: 'wavy', clarified: 'dotted' }
 
 // The client's request exactly as submitted, with evidence highlights. On large
 // screens it is a sticky side panel; on small screens it collapses (open prop)
@@ -47,7 +47,7 @@ export default function OriginalRequestPanel({ text, spans, notFound, totalQuote
 
       <div id="original-request-body" hidden={collapsible && !open}
         className="px-4 pb-4 lg:px-5 lg:pb-5">
-        <p className="mb-2 text-xs text-slate-500">Exactly as you submitted it. Select a highlighted phrase to see the requirement it supports.</p>
+        <p className="mb-2 text-xs text-slate-500">Exactly as you submitted it; client answers are kept separately and never added here. Select a highlighted phrase to see the requirement it supports.</p>
         <div
           data-testid="request-text"
           className="max-h-[22rem] overflow-y-auto rounded-xl bg-slate-50 p-4 text-[15px] leading-7 break-words whitespace-pre-wrap text-slate-900 ring-1 ring-slate-200 ring-inset lg:max-h-[calc(100vh-21rem)]"
@@ -82,7 +82,7 @@ export default function OriginalRequestPanel({ text, spans, notFound, totalQuote
         </div>
 
         <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600" aria-label="Highlight legend">
-          {LEGEND.map((s) => (
+          {[...LEGEND, ...(spans.some((x) => x.status === 'clarified') ? ['clarified'] : [])].map((s) => (
             <li key={s} className="flex items-center gap-1.5">
               <span className={`rounded-sm px-1 underline decoration-2 underline-offset-4 ${STATUS_META[s].mark}`} aria-hidden="true">Aa</span>
               {STATUS_META[s].label} <span className="text-slate-500">({STYLE_NAMES[s]})</span>

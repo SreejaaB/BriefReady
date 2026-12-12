@@ -9,7 +9,7 @@ export function findQuote(text, quote) {
 }
 
 // Status priority when highlights overlap: the most important one wins.
-const STATUS_RANK = { conflict: 0, unclear: 1, confirmed: 2 }
+const STATUS_RANK = { conflict: 0, unclear: 1, confirmed: 2, clarified: 3 }
 
 /**
  * Build highlight spans for every evidence quote.

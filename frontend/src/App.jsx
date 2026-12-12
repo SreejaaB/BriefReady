@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight, History } from 'lucide-react'
 import Header from './components/layout/Header.jsx'
 import Footer from './components/layout/Footer.jsx'
@@ -134,6 +134,17 @@ export default function App() {
   }
 
   const onEditsChange = useCallback((v) => setResultHasEdits(v), [])
+
+  // Answers and edits live only in this tab (no database). Warn before a refresh or close would lose them.
+  useEffect(() => {
+    if (!result || !resultHasEdits) return undefined
+    const warn = (e) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [result, resultHasEdits])
   const showWorkspace = view === 'workspace' && result
 
   return (
@@ -156,7 +167,7 @@ export default function App() {
               <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-teal-200 bg-teal-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between" data-testid="open-analysis">
                 <p className="flex items-center gap-2 text-sm text-navy-950">
                   <History className="size-4 shrink-0 text-teal-700" aria-hidden="true" />
-                  Your analysis of <strong className="font-semibold">{result.analysis.projectTitle}</strong> is still open{resultHasEdits ? ', with your edits' : ''}.
+                  Your analysis of <strong className="font-semibold">{result.analysis.projectTitle}</strong> is still open{resultHasEdits ? ', with your edits and answers' : ''}.
                 </p>
                 <button
                   type="button"
@@ -197,7 +208,7 @@ export default function App() {
       <ConfirmDialog
         open={dialog === 'replace'}
         title="Replace your current analysis?"
-        message="Analysing a new request replaces the open analysis and every change you made to its brief, questions and checklist. Copy anything you need first."
+        message="Analysing a new request replaces the open analysis, the client answers you entered and every change you made to its brief, questions and checklist. Copy anything you need first."
         confirmLabel="Replace and analyse"
         cancelLabel="Keep my analysis"
         onCancel={() => setDialog(null)}

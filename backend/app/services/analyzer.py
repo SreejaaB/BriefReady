@@ -75,11 +75,14 @@ _sleep = time.sleep  # module-level so tests can replace it
 NO_FAILOVER = (InvalidRequestError, RequestTooLongError, BlockedResponseError)
 
 
-def _run_provider(provider, request_text, *, budget_seconds, max_attempts, sleep, clock, rng):
+def _run_provider(provider, request_text, *, budget_seconds, max_attempts, sleep, clock, rng, attempt_fn=None):
     """Try one provider with retries until it succeeds, fails permanently or its budget runs out.
 
-    Returns (analysis, attempts). Raises the last AppError, tagged with the provider.
+    attempt_fn(provider, payload, timeout_seconds) runs one attempt (default: one requirement analysis;
+    the clarification workflow passes its own). Returns (result, attempts). Raises the last AppError,
+    tagged with the provider.
     """
+    attempt_fn = attempt_fn or _one_attempt
     log = get_logger()
     sleep = sleep or _sleep
     started = clock()
@@ -91,7 +94,7 @@ def _run_provider(provider, request_text, *, budget_seconds, max_attempts, sleep
         try:
             if attempt_timeout < MIN_ATTEMPT_SECONDS:
                 raise UpstreamTimeoutError()
-            return _one_attempt(provider, request_text, attempt_timeout), attempt
+            return attempt_fn(provider, request_text, attempt_timeout), attempt
         except AppError as error:
             error.attempts = attempt
             error.provider = getattr(provider, "name", None)
@@ -120,14 +123,14 @@ def analyse_request(gemini, request_text, *, deadline_seconds=50, max_attempts=3
     )
 
 
-def analyse_with_failover(primary, fallback, request_text, *, deadline_seconds=50, primary_budget_seconds=None,
-                          primary_max_attempts=3, fallback_max_attempts=2, sleep=None,
-                          clock=time.monotonic, rng=random.random):
-    """Analyse with `primary`; on a provider failure switch to `fallback` (if configured).
+def run_with_failover(primary, fallback, payload, *, attempt_fn=None, deadline_seconds=50, primary_budget_seconds=None,
+                      primary_max_attempts=3, fallback_max_attempts=2, sleep=None, clock=time.monotonic,
+                      rng=random.random):
+    """Run attempt_fn with `primary`; on a provider failure switch to `fallback` (if configured).
 
-    primary_budget_seconds caps the time the primary may use (retries included)
-    when a fallback is available, so the fallback still has time inside the
-    overall deadline. Without a fallback the primary gets the whole deadline.
+    Shared by the requirement analysis and the clarification workflow, so both get the same retries,
+    time budgets and Gemini -> Groq failover. Returns a dict with the result and what happened
+    (provider, failures, trail, attempts, duration_ms). Raises AllProvidersFailedError when both fail.
     """
     log = get_logger()
     started = clock()
@@ -140,11 +143,12 @@ def analyse_with_failover(primary, fallback, request_text, *, deadline_seconds=5
     trail = []
     attempts_total = 0
     provider = primary
-    analysis = None
+    result = None
     try:
         t0 = clock()
-        analysis, attempts = _run_provider(primary, request_text, budget_seconds=primary_budget,
-                                           max_attempts=primary_max_attempts, sleep=sleep, clock=clock, rng=rng)
+        result, attempts = _run_provider(primary, payload, budget_seconds=primary_budget,
+                                         max_attempts=primary_max_attempts, sleep=sleep, clock=clock, rng=rng,
+                                         attempt_fn=attempt_fn)
         attempts_total += attempts
         trail.append(_trail_entry(primary, "ok", attempts, clock() - t0))
     except AppError as error:
@@ -154,7 +158,7 @@ def analyse_with_failover(primary, fallback, request_text, *, deadline_seconds=5
             raise
         failures.append(error)
 
-    if analysis is None:
+    if result is None:
         provider = fallback
         remaining = deadline_seconds - (clock() - started)
         log.warning(
@@ -163,17 +167,51 @@ def analyse_with_failover(primary, fallback, request_text, *, deadline_seconds=5
         )
         try:
             t0 = clock()
-            analysis, attempts = _run_provider(fallback, request_text, budget_seconds=remaining,
-                                               max_attempts=fallback_max_attempts, sleep=sleep, clock=clock, rng=rng)
+            result, attempts = _run_provider(fallback, payload, budget_seconds=remaining,
+                                             max_attempts=fallback_max_attempts, sleep=sleep, clock=clock, rng=rng,
+                                             attempt_fn=attempt_fn)
             attempts_total += attempts
             trail.append(_trail_entry(fallback, "ok", attempts, clock() - t0))
         except AppError as error:
             trail.append(_trail_entry(fallback, "failed", error.attempts, clock() - t0, error))
             failures.append(error)
             raise AllProvidersFailedError(failures) from None
+    return {"result": result, "provider": provider, "failures": failures, "trail": trail,
+            "attempts": attempts_total, "duration_ms": int((clock() - started) * 1000)}
 
-    attempt = attempts_total
-    duration_ms = int((clock() - started) * 1000)
+
+def provenance(run):
+    """Provider fields returned to the frontend with every AI-backed response."""
+    provider, failures = run["provider"], run["failures"]
+    return {
+        "provider": getattr(provider, "name", None),
+        "providerLabel": getattr(provider, "label", None),
+        "model": provider.model,
+        "fallbackUsed": bool(failures),
+        "fallbackReason": failures[0].code if failures else None,
+        "providerAttempts": run["trail"],
+        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "attempts": run["attempts"],
+        "durationMs": run["duration_ms"],
+    }
+
+
+def analyse_with_failover(primary, fallback, request_text, *, deadline_seconds=50, primary_budget_seconds=None,
+                          primary_max_attempts=3, fallback_max_attempts=2, sleep=None,
+                          clock=time.monotonic, rng=random.random):
+    """Analyse with `primary`; on a provider failure switch to `fallback` (if configured).
+
+    primary_budget_seconds caps the time the primary may use (retries included)
+    when a fallback is available, so the fallback still has time inside the
+    overall deadline. Without a fallback the primary gets the whole deadline.
+    """
+    log = get_logger()
+    run = run_with_failover(primary, fallback, request_text, deadline_seconds=deadline_seconds,
+                            primary_budget_seconds=primary_budget_seconds, primary_max_attempts=primary_max_attempts,
+                            fallback_max_attempts=fallback_max_attempts, sleep=sleep, clock=clock, rng=rng)
+    analysis, provider, failures = run["result"], run["provider"], run["failures"]
+    attempt = run["attempts"]
+    duration_ms = run["duration_ms"]
     usage = getattr(provider, "last_usage", {}) or {}
     log.info(
         "analysis ok provider=%s fallback=%s chars=%d duration_ms=%d attempts=%d thinking_tokens=%s output_tokens=%s requirements=%d "
@@ -193,19 +231,7 @@ def analyse_with_failover(primary, fallback, request_text, *, deadline_seconds=5
     if analysis["validation"].get("consistencyIssues"):
         # Count only: the issues quote the client's request, which is never logged.
         log.warning("analysis consistency_issues=%d", len(analysis["validation"]["consistencyIssues"]))
-    return {
-        "source": "ai",
-        "provider": getattr(provider, "name", None),
-        "providerLabel": getattr(provider, "label", None),
-        "model": provider.model,
-        "fallbackUsed": bool(failures),
-        "fallbackReason": failures[0].code if failures else None,
-        "providerAttempts": trail,
-        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "attempts": attempt,
-        "durationMs": duration_ms,
-        **analysis,
-    }
+    return {"source": "ai", **provenance(run), **analysis}
 
 
 def _trail_entry(provider, outcome, attempts, seconds, error=None):

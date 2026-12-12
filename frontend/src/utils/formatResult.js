@@ -10,6 +10,10 @@ export function formatRequirements(requirements, status) {
   for (const r of items) {
     lines.push(`- ${r.title}${r.preference ? ' (preference)' : ''}: ${r.detail}`)
     for (const q of r.evidence ?? []) lines.push(`  Evidence: "${q}"`)
+    if (r.clarification?.outcome === 'resolved') {
+      for (const q of r.clarification.quotes ?? []) lines.push(`  Client answer: "${q}" (to: ${r.clarification.question})`)
+      for (const q of r.originalEvidence ?? []) lines.push(`  Originally in the request: "${q}"`)
+    }
     if (r.reason) lines.push(`  Why it matters: ${r.reason}`)
   }
   return lines.join('\n')
@@ -56,7 +60,13 @@ export function formatChecklist(items) {
   return lines.join('\n')
 }
 
-export function formatFullResult({ request, analysis, brief, checklist, completeness, questions }) {
+export function formatAnswers(answers) {
+  const lines = ['Client answers to clarification questions (kept separately from the original request)']
+  for (const a of answers) lines.push(`- Q: ${a.question}`, `  A: ${a.answer}`)
+  return lines.join('\n')
+}
+
+export function formatFullResult({ request, analysis, brief, checklist, completeness, questions, answers = [] }) {
   const parts = [
     'BriefReady analysis',
     analysis.source === 'mock' ? 'NOTE: Mock demonstration data, not AI-generated.' : 'NOTE: AI-generated. Verify before use.',
@@ -65,6 +75,7 @@ export function formatFullResult({ request, analysis, brief, checklist, complete
     'Original request',
     request,
     '',
+    ...(answers.length ? [formatAnswers(answers), ''] : []),
     formatRequirements(analysis.requirements, 'confirmed'),
     '',
     formatRequirements(analysis.requirements, 'unclear'),

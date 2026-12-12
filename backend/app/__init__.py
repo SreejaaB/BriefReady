@@ -8,6 +8,7 @@ from .config import Config
 from .errors import AppError
 from .logging_setup import configure_logging
 from .routes.analyze import analyze_bp
+from .routes.clarify import clarify_bp
 from .routes.health import health_bp
 from .services.gemini_client import GeminiService
 from .services.groq_client import GroqService
@@ -43,6 +44,7 @@ def create_app(config_class=Config, gemini_client=None, groq_client=None):
 
     app.register_blueprint(health_bp, url_prefix="/api")
     app.register_blueprint(analyze_bp, url_prefix="/api")
+    app.register_blueprint(clarify_bp, url_prefix="/api")
 
     @app.errorhandler(AppError)
     def app_error(error):
