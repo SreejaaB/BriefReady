@@ -150,7 +150,26 @@ def project_profile(request):
     note = UNKNOWN_NOTE if not types else (
         "Mixed request: topics from every part are checked." if len(types) > 1 else "")
     return {"types": types, "primary": primary, "label": label, "mixed": len(types) > 1, "known": bool(types),
-            "selling": bool(quality.PAYMENT_TOPIC.search(text)), "evidence": evidence, "note": note}
+            "selling": bool(quality.PAYMENT_TOPIC.search(text)), "evidence": evidence, "note": note,
+            "named": names_business(request)}
+
+
+# The request names the business: "a tea shop called Leaf & Ladle", "named Bloom", "We are Bright Smile Dental".
+# The name itself must start with a capital letter or digit, so "we are opening" or "called by" do not count.
+_NAMED = re.compile(r"\b(?i:called|named)\s+[“\"']?[A-Z0-9]|\b(?i:we are|we're|we’re)\s+[“\"']?[A-Z][\w&'’.-]*")
+# A question or item that asks for the business name itself ("What is your business name?").
+_NAME_ASKED = re.compile(r"\b(?:business|company|brand|firm|shop|store|studio|restaurant|caf[eé]|clinic|practice|"
+                         r"organi[sz]ation|venue)(?:'s|’s)? names?\b", re.I)
+
+
+def names_business(request):
+    """True if the request states the business's name."""
+    return bool(_NAMED.search(request or ""))
+
+
+def asks_for_name(text):
+    """True if the text (a question or an item title) asks for the business name."""
+    return bool(_NAME_ASKED.search(_unquoted(text)))
 
 
 def thing(profile):
@@ -242,7 +261,12 @@ _QUESTION = {
              "unknown": "What exactly do you need us to deliver, and where will it be used?"},
     "features": {"default": "Which features must be included at launch?",
                  "mobile_app": "Which features must the app have at launch?",
-                 "software": "Which functions must the system have at launch, and who will use them?"},
+                 "software": "Which functions must the system have at launch, and who will use them?",
+                 "branding": "Besides the logo, which items do you need (for example icons, colour variants or brand guidelines)?",
+                 "print": "What must the printed items include?",
+                 "video": "What must the video show or include?",
+                 "marketing": "Which channels and kinds of post should the campaign include?",
+                 "writing": "Which pieces and topics must the text cover?"},
     "pages": {"default": "Which pages or sections do you need?"},
     "budget": {"default": "What budget range do you have in mind for this {thing}?"},
     "timeline": {"default": "When do you need this delivered, and is the date fixed?",
@@ -257,6 +281,8 @@ _QUESTION = {
     "payment": {"default": "How should customers pay?"},
     "content": {"default": "Who will provide the text, photos and other content?",
                 "branding": "Who will provide the business name, tagline and any existing brand material?",
+                # The request already names the business: only the rest is asked for.
+                "branding_named": "Who will provide the tagline and any existing brand material (old logo, colours, fonts)?",
                 "print": "Who will provide the text, images and logo for the printed items?",
                 "video": "Who will provide the footage, script, voice-over and music?",
                 "marketing": "Who will provide the photos, product details and approval for each post?",
@@ -322,8 +348,12 @@ def question_template(category, profile, single_page=False):
     if not options:
         return None
     key = profile["primary"]
-    text = options.get(key) or options["default"]
-    return text.format(thing=thing(profile))
+    text = (profile.get("named") and options.get(key + "_named")) or options.get(key) or options["default"]
+    word = thing(profile)
+    if text.startswith("Who is the {thing} for") and word.endswith("s"):
+        # "printed items": plural wording, not "Who is the printed items for … should it achieve".
+        text = "Who are the {thing} for, and what should they achieve for your business?"
+    return text.format(thing=word)
 
 
 def impact_text(category, profile):
@@ -429,6 +459,8 @@ def question_relevant(text, items, profile=None):
     """
     if not text or not items:
         return False
+    if profile is not None and profile.get("named") and asks_for_name(text):
+        return False  # the request already names the business: asking for the name again is not needed
     if profile is not None and "website" not in profile["types"]:
         # Only the client's own words can make pages or a domain relevant to a non-website job (an AI
         # "missing: Domain name" item for an app is an assumption, not a reason to ask).
@@ -873,29 +905,46 @@ def detail_decisions(confirmed, open_items, conflicts, request, profile, blocked
     is given. Returns [(confirmed item, kind, title, detail)] in request order, at most MAX_DETAILS."""
     found = []
     taken = set()
-    open_text = [(o["category"], " ".join([o.get("title", ""), o.get("detail", "")] + list(o.get("evidence") or [])))
-                 for o in list(open_items) + list(conflicts)]
+    # What open items and conflicts already ask about. An open item's quote counts only when it supports that
+    # item: a quote the AI attached to the wrong item ("Members should pay…" on "Class booking") does not
+    # mean the payment decision is already being asked.
+    open_text = [(o["category"], " ".join([o.get("title", ""), o.get("detail", "")] + [
+                     q for q in o.get("evidence") or []
+                     if quality.supports(o.get("title", ""), [q], o.get("detail", ""), o["category"])]))
+                 for o in open_items]
+    open_text += [(c["category"], " ".join([c.get("title", ""), c.get("detail", "")] + list(c.get("evidence") or [])))
+                  for c in conflicts]
     for item in confirmed:
         if item.get("excluded") or item.get("preference") or EXCLUDED_PREFIX_RE.match(item["title"]):
             continue
         kind = _feature_kind(item)
-        if not kind or kind in taken and kind in ("payment", "accounts", "integration"):
-            continue
-        text = " ".join([item["title"]] + list(item.get("evidence") or []))
-        trigger = next(t for k, t, _ in _DETAIL_KINDS if k == kind)
-        if any(trigger.search(t) and (c == item["category"] or c in ("features", "payment")) for c, t in open_text):
-            continue  # already asked by an open item or a conflict
-        if kind == "payment" and any(c == "payment" for c, _ in open_text):
-            continue
-        if _specified(kind, item, request, blocked):
-            continue
-        noun = _detail_noun(kind, text)
-        title = _detail_title(kind, noun)
-        if any(f[2].lower() == title.lower() for f in found):
-            continue
-        detail = _DETAIL_TEXT[kind].format(who=who(request), noun=noun)
-        found.append((item, kind, title, detail))
-        taken.add(kind)
+        kinds = [kind] if kind else []
+        if item["category"] == "features":
+            # One item can name several features ("Booking, ordering and loyalty"): each has its own open rules,
+            # whether a provider lists them as one item or as three.
+            # A title that lists features ("…, ordering and loyalty") is read with its quote, where each is named.
+            named = item["title"]
+            if re.search(r",|&|\band\b", named):
+                named = " ".join([named] + list(item.get("evidence") or []))
+            kinds += [k for k, t, _ in _DETAIL_KINDS[1:] if k not in kinds and t.search(named)]
+        for kind in kinds:
+            if kind in taken and kind in ("payment", "accounts", "integration"):
+                continue
+            text = " ".join([item["title"]] + list(item.get("evidence") or []))
+            trigger = next(t for k, t, _ in _DETAIL_KINDS if k == kind)
+            if any(trigger.search(t) and (c == item["category"] or c in ("features", "payment")) for c, t in open_text):
+                continue  # already asked by an open item or a conflict
+            if kind == "payment" and any(c == "payment" for c, _ in open_text):
+                continue
+            if _specified(kind, item, request, blocked):
+                continue
+            noun = _detail_noun(kind, text)
+            title = _detail_title(kind, noun)
+            if any(f[2].lower() == title.lower() for f in found):
+                continue
+            detail = _DETAIL_TEXT[kind].format(who=who(request), noun=noun)
+            found.append((item, kind, title, detail))
+            taken.add(kind)
     # A deadline given only as a duration: when it starts is still open.
     timeline = [i for i in confirmed if i["category"] == "timeline" and not i.get("excluded")]
     quotes = [q for i in timeline for q in i.get("evidence") or []]

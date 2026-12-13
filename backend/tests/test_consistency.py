@@ -150,6 +150,7 @@ def test_checklist_covers_every_confirmed_item_only(make_client):
     texts = [d["text"] for d in tasks]
     assert "Plan launch before the deadline" not in texts  # linked to an unclear item
     assert texts[:2] == ["Implement online ordering for pickup", "Make all pages mobile friendly"]
-    assert {"Deliver: Bakery website", "Deliver: Contact page"} <= set(texts)
+    # Added tasks use the wording of their category (a page is built, not "delivered").
+    assert {"Deliver: Bakery website", "Build the agreed pages: Contact page"} <= set(texts)
     assert {rid for d in tasks for rid in d["requirementIds"]} == confirmed
     assert [d["id"] for d in tasks] == [f"d{n}" for n in range(1, len(tasks) + 1)]

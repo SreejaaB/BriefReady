@@ -59,6 +59,7 @@ Environment variables on the backend host (set them in the host's secret or envi
 ## Known constraints
 
 - Free hosting tiers often sleep when idle. The first request after a sleep can take extra seconds. Open the site once before judging starts.
+- **The API has no rate limiting of its own.** Anyone who has the public frontend URL can send analyses until the Gemini and Groq free-tier quotas of your keys run out, which then makes the app unavailable for everyone. Share the URL only with the judges and the team, and keep an eye on the provider dashboards during judging. If the host offers request limits per IP address (many do at the proxy or firewall level), turn them on for `/api/analyze` and `/api/clarify`.
 - Gemini and Groq free tiers have their own rate limits per key. When Gemini is busy the request switches to Groq; only when both fail does the user see an error (with a retry countdown for rate limits). The app never shows mock results instead.
 - Requests are sent to Google's Gemini API, and to Groq's API when Gemini fails, so tell users not to paste confidential data. The privacy notice in the app says this.
 - Groq retires models regularly (see console.groq.com/docs/deprecations). If `GROQ_MODEL` is retired the fallback reports `model_unavailable`; switch to a current model that supports strict structured outputs.

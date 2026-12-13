@@ -94,6 +94,14 @@ _FILLER = {"specific", "details", "detail", "information", "info", "requirements
            "defined", "clear", "missing", "needed", "required", "unspecified", "unknown", "and"}
 
 
+def _restates_name(title):
+    """True when a title asks only for the business name ("Business name", "Brand name"), nothing else."""
+    rest = [w for w in quality.words(title) if w not in quality.STOPWORDS and w not in
+            {"business", "company", "brand", "firm", "shop", "store", "studio", "restaurant", "cafe", "café", "clinic",
+             "practice", "organisation", "organization", "venue", "name", "names", "s"}]
+    return not rest
+
+
 def _restates_category(title, category):
     """True when a title only names its category ("Design and style", "Content supply", "Budget")."""
     names = _CATEGORY_NAMES.get(category)
@@ -102,7 +110,7 @@ def _restates_category(title, category):
                 and any(w in names for w in tokens))
 
 
-# Wording of tasks added after a clarification answer confirms a requirement (a budget is not "delivered").
+# Wording of tasks added for confirmed requirements the AI gave no task for (a budget is not "delivered").
 TASK_TEMPLATES = {
     "budget": "Plan and price the work within the agreed budget: {title}",
     "timeline": "Schedule the work to meet: {title}",
@@ -111,7 +119,25 @@ TASK_TEMPLATES = {
     "content": "Collect the agreed content: {title}",
     "acceptance": "Agree sign-off using: {title}",
     "technical": "Arrange: {title}",
+    "design": "Apply the agreed style: {title}",
+    "maintenance": "Agree the support arrangement: {title}",
 }
+
+
+def _task_text(r):
+    """An actionable task for a confirmed requirement that has no task yet.
+
+    Budgets, dates, pages and the like are not "delivered": each category has its own wording. A budget
+    title without the amount ("Budget limit") is replaced by the amount from the client's own words.
+    """
+    title = r["title"]
+    if r["category"] == "budget" and not re.search(r"\d", title):
+        amounts = [a for q in r.get("evidence", []) for a in money.budget_amounts(q)]
+        if amounts:
+            title = money.budget_title(amounts[0])
+    return TASK_TEMPLATES.get(r["category"], "Deliver: {title}").format(title=title)
+
+
 # Category order used to sort questions within a priority: scope, cost and time first.
 QUESTION_CATEGORY_ORDER = ["goal", "features", "pages", "budget", "timeline", "payment", "content", "design",
                            "technical", "acceptance", "maintenance", "other"]
@@ -321,6 +347,26 @@ def _project_word(request):
     return "project"
 
 
+def _quote_fits(item, quote):
+    """True if the quote is about the item: shared wording or concept, or the same figure ("60 second" for
+    "Video length: exactly 60 seconds")."""
+    if quality.supports(item["title"], [quote], item.get("detail", ""), item["category"]):
+        return True
+    figures = {n.replace(",", "") for n in _NUMBER.findall(quote)}
+    return bool(figures & {n.replace(",", "") for n in _NUMBER.findall(f"{item['title']} {item.get('detail', '')}")})
+
+
+_ASKS_FOR_BUDGET = re.compile(r"\b(?:what|how much|which)\b[^?]*\bbudget\b|\bbudget range\b|\bhow much\b[^?]*\b(?:spend|pay)\b",
+                              re.I)
+
+
+def _reasks_budget(text, items):
+    """True if a question asks for a budget amount that the client already gave in the linked items."""
+    stated = any(i["category"] == "budget" and money.budget_amounts(q) for i in items for q in i.get("evidence") or [])
+    plain = re.sub(r"“[^”]*”", " ", text or "")
+    return stated and bool(_ASKS_FOR_BUDGET.search(plain)) and not money.budget_amounts(plain)
+
+
 def _question_for_group(category, items, request, profile=None, confirmed_categories=()):
     """One specific question for open items that ask for the same decision and have no question yet.
 
@@ -335,11 +381,25 @@ def _question_for_group(category, items, request, profile=None, confirmed_catego
     detail_item = next((i for i in items if i.get("detailKind") and i.get("status") == "missing"), None)
     if detail_item is not None:  # the open rules of a confirmed feature, asked by name
         return {**scope.detail_question(detail_item, profile, request), "relatedIds": [i["id"] for i in items]}
-    quote = next((q for i in items if i.get("status") == "unclear" for q in i.get("evidence", [])), None)
+    unclear = [i for i in items if i.get("status") == "unclear"]
+    # Only words that support the item are quoted: a quote the AI attached to the wrong item ("Members should
+    # pay…" on "Class booking") would make the question read as if it were about something else.
+    quoted = next(((i, q) for i in unclear for q in i.get("evidence", []) if _quote_fits(i, q)), None)
+    quote = quoted[1] if quoted else None
     template = scope.question_template(category, profile, quality.is_single_page(request))
     specific = [i for i in items if i.get("status") == "missing" and not _restates_category(i["title"], category)
                 and i["title"] != scope.DELIVERABLE_TITLE]
-    if category in ("features", "other", "maintenance") and specific and not quote:
+    if category == "budget" and quote and money.budget_amounts(quote):
+        # The client gave an amount ("Monthly budget is ₹20,000"): asking for a budget range again would ask
+        # for what they already said. What is open is whether that amount is the whole, fixed budget.
+        question = "Is that the full budget for all the work, and is it fixed?"
+    elif category in ("features", "other", "maintenance") and quote and _NUMBER.search(quote):
+        # The client gave a figure ("60 second", "500 flyers"): ask whether it is final, not for the figure.
+        question = f"Is that final for {quoted[0]['title'].rstrip('.').lower()}, or could it still change?"
+    elif category in ("features", "other", "maintenance") and unclear and not quote and not specific:
+        # An unclear feature with no usable quote is asked about by name, not with the generic template.
+        question = f"What should {_join_titles(unclear).rstrip('.').lower()} include, and how should it work?"
+    elif category in ("features", "other", "maintenance") and specific and not quote:
         # A named missing topic ("Customer accounts") is asked about by name, not with the generic template.
         question = f"Do you need {_join_titles(specific).rstrip('.').lower()}, and if so, what should be included?"
     elif specific and not quote and category in confirmed_categories:
@@ -466,7 +526,10 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
         items = [open_items[r] for r in related]
         impact = _text(item.get("impact"), LIMITS["impact"])
         if not scope.question_relevant(text, items, profile) or _invented_numbers(text, request, items) \
-                or quality.INJECTION.search(text):
+                or quality.INJECTION.search(text) or _reasks_budget(text, items) \
+                or (not profile["known"] and items[0]["category"] == "goal"):
+            # (An unknown project's first decision, what is being made, is always asked in the same words,
+            # whichever provider answered, so it is never lost in a provider's own wording.)
             # Generic, about another topic, or with figures nobody gave: ask specifically about the linked items,
             # using every open item of the same decision (so the client's own words can be quoted).
             keys = {item_key(r) for r in related}
@@ -603,7 +666,8 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
         if not lines and fid in COVERED_BY:
             # Nothing filed here, but a confirmed item elsewhere states it ("Use pastel green and cream colours"
             # inside a deliverables item): point to it instead of showing only "To be confirmed".
-            pattern = COVERED_BY[fid]
+            # For a logo job "logo" names the deliverable, not a style: the same type-aware pattern as completeness.
+            pattern = scope.design_answer_pattern(profile, COVERED_BY[fid]) if fid == "design" else COVERED_BY[fid]
             lines = [f"• From “{r['title']}”: “{q}”" for r in mandatory if r["category"] not in categories
                      for q in r["evidence"] if pattern.search(q)][:3]
         open_here = in_category(by_status["unclear"] + by_status["missing"], categories)
@@ -646,10 +710,9 @@ def build_sections(request, requirements, conflicts, *, relevant, covered_by, ra
     tasked = {rid for task in checklist for rid in task["requirementIds"]}
     for r in in_scope:
         if r["id"] not in tasked:
-            task = {"text": f"Deliver: {r['title']}", "requirementIds": [r["id"]]}
+            task = {"text": _task_text(r)[: LIMITS["task"]], "requirementIds": [r["id"]]}
             if keep_ids:
                 task["id"] = f"d-{r['id']}"  # stable for the requirement, so ticks and edits stay attached
-                task["text"] = TASK_TEMPLATES.get(r["category"], "Deliver: {title}").format(title=r["title"])
             checklist.append(task)
             stats["tasksAdded"] += 1
     if keep_ids:
@@ -917,10 +980,23 @@ def normalise_analysis(raw, request):
     relevant = scope.adjust_relevant(relevant, profile, candidates + [{**c, "status": "conflict"} for c in conflicts],
                                      request)
     covered_patterns = dict(COVERED_BY, design=scope.design_answer_pattern(profile, COVERED_BY["design"]))
+    if "branding" in profile["types"]:
+        # "We need a logo" filed under Design names what is made, not how it should look: it is the goal, so the
+        # style direction (the core decision of a logo job) is still listed and asked about.
+        for r in candidates:
+            if r["category"] == "design" and r["status"] == "confirmed" and r["evidence"] \
+                    and not any(covered_patterns["design"].search(q) for q in r["evidence"]) \
+                    and any(re.search(r"\blogo\b", q, re.I) for q in r["evidence"]) \
+                    and not quality.CONCRETE_DESIGN.search(re.sub(r"\blogos?\b", " ", " ".join(r["evidence"]), flags=re.I)):
+                r["category"] = "goal"
     kept = []
     for r in candidates:
         if r["status"] == "missing" and r["category"] in COMPLETENESS_IDS and r["category"] not in relevant:
             stats["assumptionsRemoved"] += 1
+            continue
+        if r["status"] == "missing" and profile["named"] and scope.asks_for_name(r["title"]) \
+                and _restates_name(r["title"]):
+            stats["answeredRemoved"] += 1  # the request already names the business
             continue
         if r["status"] == "missing":
             # Already answered: a confirmed quote in the same category gives what this "missing" item asks for
