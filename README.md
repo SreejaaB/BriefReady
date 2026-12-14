@@ -4,9 +4,11 @@
 
 BriefReady turns an incomplete client project request into a structured, evidence-based project brief: confirmed, unclear and missing requirements with the original wording as evidence, an editable brief, a deliverables checklist and prioritised clarification questions.
 
-Team Marvel (Sreeja B, Kaavya S) · CodeCrafters India 2026 · Round 2 – Build
+Team Marvel (Sreeja B, Kaavya S) · CodeCrafters India 2026 · Round 3
 
-> **Status: working product (Round 2 submission build).** The frontend sends requests to `POST /api/analyze`, which calls Google Gemini (`gemini-3.5-flash-lite`, minimal thinking) and retries temporary failures. If Gemini still fails, the request switches automatically to Groq (`openai/gpt-oss-120b`) within the same 50-second deadline. Both providers use the same prompt and schema, and every quote is validated on the server. The results show which provider and model answered and whether the fallback was used. If both fail, the user sees an error: the app never falls back to sample data. See `DEPLOYMENT.md` for hosting requirements.
+> **Status: working product (Round 3 build).** Live at https://brief-ready-iota.vercel.app/ (API: https://briefready-1-vjmh.onrender.com/api/health). The frontend sends requests to `POST /api/analyze`, which calls Google Gemini (`gemini-3.5-flash-lite`, minimal thinking) and retries temporary failures. If Gemini still fails, the request switches automatically to Groq (`openai/gpt-oss-120b`) within the same 50-second deadline. Both providers use the same prompt and schema, and every quote is validated on the server. The results show which provider and model answered and whether the fallback was used. If both fail, the user sees an error: the app never falls back to sample data. See `DEPLOYMENT.md` for hosting requirements.
+>
+> Round 3 added interactive clarification (`POST /api/clarify`: answer the questions and the brief updates), scope-aware questions and consistency checks. Measured results are in `backend/ROUND3_IMPROVEMENT1_REPORT.md`, `ROUND3_IMPROVEMENT2_REPORT.md`, `ROUND3_IMPROVEMENT3_REPORT.md`, `ROUND3_STAGE5_FIXES_REPORT.md` and `ROUND3_FINAL_VERIFICATION.md`.
 
 ## Tech stack
 
@@ -23,7 +25,7 @@ Team Marvel (Sreeja B, Kaavya S) · CodeCrafters India 2026 · Round 2 – Build
 ## Folder structure
 
 ```
-brief/
+BriefReady/
 ├── BriefReady_Round1.pdf      Round 1 proposal (reference)
 ├── README.md
 ├── DEVELOPMENT_LOG.md         Changes from the Round 1 proposal
@@ -41,7 +43,7 @@ brief/
 │   │   ├── config.py            Reads environment variables
 │   │   ├── errors.py            Safe error types and messages
 │   │   ├── logging_setup.py     Metadata-only logging, API key redaction
-│   │   ├── routes/              health.py (GET /api/health), analyze.py (POST /api/analyze)
+│   │   ├── routes/              health.py (GET /api/health), analyze.py (POST /api/analyze), clarify.py (POST /api/clarify)
 │   │   ├── services/            gemini_client.py, prompt.py, response_schema.py, analyzer.py
 │   │   └── validation/          request_input.py, evidence.py, normalize.py, quality.py, coverage.py, consistency.py, categories.py
 │   └── tests/                   pytest suite with fake Gemini and Groq clients (no real API calls)
@@ -152,6 +154,7 @@ The Vite dev server forwards every `/api/...` request to Flask, so the frontend 
 | --- | --- | --- |
 | GET | `/api/health` | Liveness. `{"status", "service", "gemini_configured", "gemini_model", "groq_configured", "groq_model", "failover_enabled"}`. Calls no AI provider. |
 | POST | `/api/analyze` | Analyse one client request with Gemini, or Groq if Gemini fails. |
+| POST | `/api/clarify` | Apply the client's answers to clarification questions and return the updated analysis. Body: `{"request", "analysis" (unchanged from /api/analyze), "applied": [...], "pending": [{"answerId", "questionId", "question", "relatedIds", "answer"}]}`, up to 256 KB. Same providers, failover and error format as `/api/analyze`. The original request is never changed. |
 
 `gemini_configured` and `groq_configured` only say whether a key is set. Keys are never returned or logged.
 
@@ -374,6 +377,7 @@ Home returns to the start page and keeps an open analysis, with a "Return to ana
 - Exclusion detection looks for phrases such as "no …", "don't need …", "don't include …" and "… is not needed". Unusual wording may be missed. "We have no logo yet" is treated as a fact, not an exclusion.
 - The coverage check recognises a fixed set of statement types (budgets, dates, exclusions, responsibilities, completion criteria, quantities, colours, preferences, subjective style words). Other kinds of statement the AI skips are not recovered. Added items are marked for review because a pattern can misread a sentence.
 - Who-supplies-what is checked only for clear cases (the client says "I/we will provide…" and the title names a designer, agency or service).
+- **Groq misses two Round 3 scope targets.** On the full 23-case scope evaluation (14 Dec 2026) Groq met question relevance (93.8%) but missed duplicate questions (6.2%, 8 of 130) and coverage (96.7%, 58 of 60). Gemini, the primary provider, met all three (95.3%, 2.3%, 100%). These are recorded as missed, not corrected.
 - **No API rate limiting.** Anyone with the public URL can use up the Gemini and Groq free-tier quotas (see DEPLOYMENT.md, Known constraints).
 - **Provider differences.** Groq (the fallback) judges some statements differently from Gemini. In live tests it more often accepts relative or approximate details as settled ("next month", "by month end", "around 30k"), so those are not asked about, and it more often adds a second question on the same topic (for example a success measure and completion criteria). BriefReady never upgrades an AI "unclear" to confirmed, so these differences are not corrected automatically. See backend/ROUND3_STAGE5_FIXES_REPORT.md for the measured figures.
 - **A monthly budget is still confirmed with the client.** When the AI marks "Monthly budget is ₹20,000" as unclear (monthly or total?), BriefReady asks whether that is the full, fixed budget instead of asking for a budget again.

@@ -570,3 +570,14 @@ Fixes for the defects found in the last round of manual live testing. Validation
 - The coverage check knows a fixed set of statement types, and a pattern can misread a sentence. Added items are marked for review.
 - Who-supplies-what is only checked in clear cases.
 - Gap items make missing topics explicit, so requests that say little now show more missing items and questions. This is honest, but longer.
+
+### Round 3 (2026-12-12 to 2026-12-14)
+
+Round 3 added interactive clarification (`POST /api/clarify`), scope-aware questions and stricter consistency checks, then fixed the final bugs found in manual testing. The details and measured results are in:
+- `backend/ROUND3_IMPROVEMENT1_REPORT.md` (consistency across repeated runs)
+- `backend/ROUND3_IMPROVEMENT2_REPORT.md` (interactive clarification)
+- `backend/ROUND3_IMPROVEMENT3_REPORT.md` (scope intelligence)
+- `backend/ROUND3_STAGE5_FIXES_REPORT.md` (final bug fixes)
+- `backend/ROUND3_FINAL_VERIFICATION.md` (final automated, live and manual verification)
+
+All 13 final manual checks passed on 14 Dec 2026, including PDF export in Chrome and Edge and the mobile layout at 369 px. Groq, the fallback provider, still misses the duplicate-question (6.2%) and coverage (96.7%) targets; Gemini meets all of them. The API has no rate limiting.
