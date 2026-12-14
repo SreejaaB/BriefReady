@@ -7,6 +7,8 @@
 | Frontend | Vercel | https://brief-ready-iota.vercel.app/ |
 | Backend | Render (web service) | https://briefready-1-vjmh.onrender.com (health: `/api/health`) |
 
+Round 3 (`main` at `89da383`) was deployed to both on 14 Dec 2026, and 9 of 9 production smoke checks passed; see `backend/ROUND3_FINAL_VERIFICATION.md`. Render's start command is `gunicorn --bind 0.0.0.0:$PORT --timeout 120 wsgi:app` (one worker).
+
 Both deploy from the `main` branch of https://github.com/SreejaaB/BriefReady. The settings below are configured in the Vercel and Render dashboards; the repository has no `vercel.json` or `render.yaml`.
 
 **Deploy order.** The Round 3 frontend calls `POST /api/clarify`, which a Round 2 backend does not have (it answers 404). Deploy the backend first and check it, then the frontend. An older frontend works with a newer backend; a newer frontend with an older backend does not.

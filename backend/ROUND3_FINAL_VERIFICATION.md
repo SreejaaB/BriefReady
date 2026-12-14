@@ -1,4 +1,4 @@
-# Round 3 final verification (Stages 6 and 7)
+# Round 3 final verification and deployment (Stages 6 and 7)
 
 Code verified: commit `9d2b19e` on `round-3`. No code changed after it.
 
@@ -42,6 +42,16 @@ The Groq figures come from the full 23-case run on 14 Dec 2026. The two coverage
 - With both keys rejected, the API returns 503 `all_providers_failed` and shows no sample data.
 - The app recovers on the next request.
 - Known wording issue: that 503 message says "try again in a minute" although `retryable` is false.
+
+## Production deployment (14 Dec 2026)
+
+| Step | Result |
+| --- | --- |
+| `main` fast-forwarded to `round-3` | `854816c` to `89da383` (docs-only commit on top of `9d2b19e`), normal push, no force |
+| Backend (Render, auto-deploy from `main`) | Live about two minutes after the push. `/api/health` 200 with both providers configured and failover on. `POST /api/clarify` with `{}` returns 400 (404 before the deploy). A live analysis showed Round 3 behaviour. The exact deployed commit still needs confirming on Render's Events page. |
+| Frontend (Vercel, deployed by Sreeja B from `main` `89da383`) | Ready, Latest and Current Production, on the original domain https://brief-ready-iota.vercel.app/ |
+| Production smoke checks (Sreeja B, incognito) | **9/9 passed**: analysis, scope intelligence, interactive clarification, completeness updates, brief and checklist updates, PDF export and empty-input handling |
+| Independent user testing | Pending |
 
 ## Known limitations (unchanged)
 
